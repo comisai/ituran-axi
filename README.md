@@ -101,6 +101,26 @@ usage: "ituran-axi vehicle <plate> [--full]"
 
 [`docs/round2-gaps.md`](docs/round2-gaps.md) records the API evidence and remaining limits. [`docs/recipes.md`](docs/recipes.md) has tested shell combinations for common questions about the vehicles.
 
+### Export rows for analysis
+
+Use one `--out` call for the requested window, then query the file locally. This exports a month of trips and sums the distance per plate in DuckDB.
+
+```sh
+ituran-axi trips --since 30d --out trips.csv
+# Check that the summary says complete: true before querying.
+duckdb -c "SELECT plate, count(*) AS trips, round(sum(km), 1) AS km
+FROM read_csv_auto('trips.csv', types = {'plate': 'VARCHAR', 'id': 'VARCHAR'})
+GROUP BY plate ORDER BY km DESC"
+```
+
+`--out` is available on `trips` (including `--by plate`), `report` (except `heat-map`), `vehicles`, `where`, `drivers`, `diagnostics` and `odometer`. It keeps your window and filters. Each weekly trip window is read once, requesting each Ituran page once under normal conditions. The 56-day trip bound and the usual request pacing, retries and deadline still apply.
+
+Use a path ending in `.csv` for UTF-8 CSV with a header, or `.jsonl` for one UTF-8 JSON object per line. Use an existing output directory. The file is published atomically with owner-only permissions on Unix. Use `--force` to replace an existing regular file. The limit is 128 MiB per file, including the CSV header. If the export exceeds that limit, the command fails and leaves the destination as it was. Use a shorter window or narrower filter. The stdout display flags `--limit`, `--page`, `--fields` and `--full` cannot be combined with `--out`.
+
+Stdout gives the path, format, row count and columns. For time-window reads, it also gives the effective local `window`, the matching rule in `matched`, the count of fetched rows excluded by the filter in `left_out`, and `clamped` when the end was shortened (`false` otherwise). If a read stops early, for example at a deadline or rate limit, the saved rows are reported with `complete: false` and a `partial` reason. Keep this summary with the file to track coverage. `complete: true` means the command finished reading from Ituran. Recently ended trips can still take a few hours to appear.
+
+The [export recipes and column reference](docs/recipes.md#analyze-a-month-of-trips-in-duckdb) list the schemas and units.
+
 ### Change a place, alert or vehicle group
 
 `add` creates a record and takes no ID. `edit` changes the numeric ID you name; send the full body Ituran expects for that change. `remove <id>` sends no body. `group members <id>` patches membership. `alert ... --plate <plate>` uses that vehicle's alert route. `alert custom <id>` changes how an alert tells an existing contact and takes no `--plate`.
@@ -132,7 +152,7 @@ Device commands, including moving, immobilizing or unlocking a vehicle and chang
 
 ituran-axi handles these, and says so in its output where it matters:
 - Trips are matched by their end time, and appear up to a few hours after they end. A trip belongs to the window it ends in; the output's `matched` line says so.
-- Ituran can list a trip still under way, with a provisional end at the moment of the request, past the window's end. `trips` and `trips --by plate` list and count only trips that end inside the window they print; the `left_out` line names the trips left out. Pages run over Ituran's list, those trips included: a page that is not the whole list says `N of up to M trips`, a page that keeps none says `none on page P of Q` with the hint for the next page, and only a page holding the whole list gives an exact count and km. `totals <plate>` shows Ituran's own figures, which are not checked trip by trip, and says so when the window ends within the last few hours.
+- Ituran can list a trip still under way, with a provisional end at the moment of the request, past the window's end. `trips` and `trips --by plate` list and count only trips that end inside the window they print. The chat output names excluded trips in `left_out`. Exports give an exclusion count. Pages run over Ituran's list, those trips included: a page that is not the whole list says `N of up to M trips`, a page that keeps none says `none on page P of Q` with the hint for the next page, and only a page holding the whole list gives an exact count and km. `totals <plate>` shows Ituran's own figures, which are not checked trip by trip, and says so when the window ends within the last few hours.
 - Operational reports (`report events`, `report full` and the others with records) list only records stamped inside the window, and the `left_out` line counts any others Ituran sent.
 - Ituran fails a month of trips for the whole account in one request. ituran-axi reads a window longer than 7 days a week at a time, newest week first, and joins the pages. `trips --by plate` reads every trip of the window this way and sums them per vehicle.
 - BI reports ignore plate filters, so ituran-axi filters them itself.
@@ -147,7 +167,7 @@ The lock records its owner's PID, hostname and a random token. The holder refres
 
 Reads use `COMIS_DEADLINE` (a positive whole number of epoch milliseconds) as their overall deadline when supplied; otherwise they have a 25-second overall budget. A caller allowing 60 seconds should set this to its absolute deadline so slow reads can use the available time. Confirmed writes have at most 55 seconds to accommodate the Comis Gate's 45-second card hold; an earlier `COMIS_DEADLINE` shortens that budget. Each budget includes lock waiting, sign-in, pacing and requests (plus retries and pages for reads), with a one-second margin for output and cleanup. Lock contention waits at most 30 seconds and uses up part of the command budget, so it can leave less time for a card. HTTP requests and sign-in also have individual timeouts (60 and 30 seconds), shortened to the remaining command budget. Timeouts cover the response body, abort the request and cancel the body. The CLI flushes its error and exits, releasing Node's proxy dispatcher sockets even if a proxy has not answered CONNECT.
 
-`trips` accepts at most 56 days per command, including `--by plate`. Longer ranges return a usage error before any trip requests. Split them into shorter windows. `--limit` limits output rows; calculating the exact count still reads each weekly window. This bound keeps counts, page hints and totals consistent for accepted windows.
+`trips` accepts at most 56 days per command, including `--by plate` and `--out`. Longer ranges return a usage error before any trip requests. Split them into shorter windows. `--limit` limits output rows. Calculating the exact count still reads each weekly window. Use `--out` to read the whole set in one command.
 
 ## Output and errors
 
@@ -168,6 +188,7 @@ Reads use `COMIS_DEADLINE` (a positive whole number of epoch milliseconds) as th
 | `rejected` | Ituran refused the request; its message is shown |
 | `rate_limited`, `ituran_error`, `unreachable` | Ituran limited the request, failed, or could not be reached |
 | `busy` | Another local command holds the process lock. Wait for it to finish before trying again. |
+| `file_error` | The export could not be written to the requested location |
 | `write_incomplete` | Ituran did not complete the write; inspect the account and the failed-vehicle count before making another change |
 | `held_for_approval` | The write waits for the owner; run the printed `comis action wait` command and do not retry |
 | `reconnect_needed`, `refused` | Inside Comis: the owner must reconnect, or the Gate refused |

@@ -5,9 +5,18 @@
 
 import type { CommandInput } from '../cli/table.ts';
 import { AxiError, usage } from '../errors.ts';
+import {
+  type ExportOptions,
+  exportFile,
+  exportOptions,
+  exportPages,
+  stoppedRead,
+  type WriteRows,
+} from '../output/export.ts';
 import { normalizePlate } from '../plates.ts';
 import {
   clamped,
+  durationSeconds,
   hoursMinutes,
   naiveMs,
   outside,
@@ -60,6 +69,36 @@ const MAX_SPAN_MS = 2 * 86_400_000 + 23 * 3_600_000;
 const RECORDS_LIMIT = 1000;
 /** BI and safety routes take pages of at most 1,000 rows. */
 const REPORT_PAGE = 1000;
+const BI_EXPORT_COLUMNS = [
+  'date',
+  'period_start',
+  'period_end',
+  'license_plate',
+  'license_plates',
+  'driver_code',
+  'driver_codes',
+  'km',
+  'driving_seconds',
+  'idle_seconds',
+  'working_seconds',
+  'trips_count',
+  'idle_percentage',
+];
+const RECORD_EXPORT_COLUMNS = [
+  'time',
+  'plate',
+  'event',
+  'speed',
+  'address',
+  'driver',
+  'lat',
+  'lon',
+  'odometer',
+  'id',
+  'driver_id',
+  'places',
+  'place_ids',
+];
 
 function windowFlags(values: CommandInput['values']) {
   return {
@@ -82,6 +121,24 @@ function biRow(r: Row): Row {
   if (Array.isArray(r.driver_codes))
     out.driver_codes = (r.driver_codes as unknown[]).join(' ');
   return out;
+}
+
+function biExportRow(r: Row): Row {
+  return {
+    date: r.date,
+    period_start: r.period_start,
+    period_end: r.period_end,
+    license_plate: r.license_plate,
+    license_plates: r.license_plates,
+    driver_code: r.driver_code,
+    driver_codes: r.driver_codes,
+    km: r.distance ?? r.total_distance,
+    driving_seconds: durationSeconds(r.duration ?? r.total_duration),
+    idle_seconds: durationSeconds(r.idle_duration),
+    working_seconds: durationSeconds(r.working_time_duration),
+    trips_count: r.trips_count,
+    idle_percentage: r.idle_percentage,
+  };
 }
 
 function recordRow(r: Row): Row {
@@ -131,6 +188,7 @@ async function biReport(
   name: string,
   plates: string[],
   zone: string,
+  output: ExportOptions | undefined,
 ): Promise<string> {
   const { values } = input;
   const by = values.drivers === true ? 'drivers' : 'vehicles';
@@ -186,6 +244,36 @@ async function biReport(
       total: json === null ? 0 : totalOf(json),
     };
   };
+  const wanted = new Set(plates);
+  const matchesPlate = (r: Row) =>
+    wanted.has(String(r.license_plate)) ||
+    (Array.isArray(r.license_plates) &&
+      r.license_plates.some((p) => wanted.has(String(p))));
+  if (output) {
+    return exportFile(output, BI_EXPORT_COLUMNS, async (write) => {
+      let leftOut = 0;
+      const partial =
+        group && !plates.length
+          ? undefined
+          : await exportPages(fetchPage, REPORT_PAGE, async (batch) => {
+              const hits = plates.length ? batch.filter(matchesPlate) : batch;
+              leftOut += batch.length - hits.length;
+              await write(hits.map(biExportRow));
+            });
+      return {
+        window: `${w.from} to ${w.to} (whole days)`,
+        zone,
+        matched: group
+          ? 'current group plates'
+          : plates.length
+            ? 'requested plates'
+            : `all report rows by ${by}`,
+        left_out: leftOut,
+        clamped: clamped(w).clamped ?? false,
+        ...(partial ? { partial } : {}),
+      };
+    });
+  }
   let rows: Row[];
   let total: number | null;
   let note: string | undefined;
@@ -194,13 +282,7 @@ async function biReport(
       ? await walkAll(fetchPage, REPORT_PAGE)
       : { rows: [], total: 0 };
     partial = all.partial;
-    const wanted = new Set(plates);
-    const hits = all.rows.filter(
-      (r) =>
-        wanted.has(String(r.license_plate)) ||
-        (Array.isArray(r.license_plates) &&
-          (r.license_plates as unknown[]).some((p) => wanted.has(String(p)))),
-    );
+    const hits = all.rows.filter(matchesPlate);
     if (group)
       for (const r of hits) {
         const plate = String(r.license_plate);
@@ -314,6 +396,7 @@ async function operational(
   name: string,
   plates: string[],
   zone: string,
+  output: ExportOptions | undefined,
 ): Promise<string> {
   const { values } = input;
   if (!plates.length)
@@ -364,66 +447,40 @@ async function operational(
   const over = name === 'speed' ? intFlag(values.over, 'over', 0, 1, 300) : 0;
   if (name === 'speed' && !over)
     throw usage('report speed needs --over <km/h>, the speed to report above.');
-  const rows: Row[] = [];
-  const seen = new Set<string>();
-  // Records Ituran sent that lie outside the window, by side; never listed.
-  const strays = { before: 0, after: 0 };
-  let more = false;
-  outer: for (let i = 0; i < plates.length; i += MAX_PLATES) {
-    const chunk = plates.slice(i, i + MAX_PLATES);
-    for (const [from, to] of spans(w.from, w.to)) {
-      let cursor: unknown;
-      for (;;) {
-        const json = obj(
-          await ctx.client.read({
-            method: 'POST',
-            path: route,
-            body: {
-              license_plates: chunk,
-              from_date: from,
-              to_date: to,
-              records_limit: Math.min(
-                RECORDS_LIMIT,
-                Math.max(1, limit - rows.length + 1),
-              ),
-              ...(cursor !== undefined ? { from_record_id: cursor } : {}),
-              ...(over ? { from_speed: over } : {}),
-              ...(typeof values.place === 'string'
-                ? { place_ids: [Number(values.place)] }
-                : {}),
-            },
-            ctx: {
-              what: `the ${name} report`,
-              ...(chunk.length === 1 ? { plate: chunk[0] as string } : {}),
-            },
-            emptyOn404: true,
-          }),
-        );
-        const records = Array.isArray(json.records)
-          ? (json.records as Row[])
-          : [];
-        for (const r of records) {
-          const key = String(r.record_id ?? JSON.stringify(r));
-          if (seen.has(key)) continue;
-          seen.add(key);
-          const side = outside(r.timestamp, w);
-          if (side) strays[side]++;
-          else rows.push(recordRow(r));
-        }
-        if (rows.length >= limit) {
-          more = json.has_more === true || rows.length > limit;
-          break outer;
-        }
-        if (
-          json.has_more !== true ||
-          json.last_record_id === undefined ||
-          json.last_record_id === cursor
-        )
-          break;
-        cursor = json.last_record_id;
-      }
-    }
+  if (output) {
+    return exportFile(output, RECORD_EXPORT_COLUMNS, async (write) => {
+      const { strays, partial } = await scanOperational(
+        ctx,
+        input,
+        route,
+        name,
+        plates,
+        w,
+        over,
+        limit,
+        write,
+      );
+      return {
+        window: `${w.from} to ${w.to}`,
+        zone,
+        matched: 'records inside the time window for the requested plates',
+        left_out: strays.before + strays.after,
+        clamped: clamped(w).clamped ?? false,
+        ...(values.place !== undefined ? { place_id: values.place } : {}),
+        ...(partial ? { partial } : {}),
+      };
+    });
   }
+  const { rows, strays, more } = await scanOperational(
+    ctx,
+    input,
+    route,
+    name,
+    plates,
+    w,
+    over,
+    limit,
+  );
   const shown = rows.slice(0, limit);
   return listOutput({
     key: 'records',
@@ -459,6 +516,95 @@ async function operational(
   });
 }
 
+async function scanOperational(
+  ctx: Ctx,
+  { values }: CommandInput,
+  route: string,
+  name: string,
+  plates: string[],
+  w: { from: string; to: string },
+  over: number,
+  limit: number,
+  write?: WriteRows,
+) {
+  const rows: Row[] = [];
+  const seen = new Set<string>();
+  // Records Ituran sent that lie outside the window, by side; never listed.
+  const strays = { before: 0, after: 0 };
+  let more = false;
+  outer: for (let i = 0; i < plates.length; i += MAX_PLATES) {
+    const chunk = plates.slice(i, i + MAX_PLATES);
+    for (const [from, to] of spans(w.from, w.to)) {
+      let cursor: unknown;
+      const cursors = new Set<unknown>();
+      for (;;) {
+        const answer = await ctx.client
+          .read({
+            method: 'POST',
+            path: route,
+            body: {
+              license_plates: chunk,
+              from_date: from,
+              to_date: to,
+              records_limit: write
+                ? RECORDS_LIMIT
+                : Math.min(RECORDS_LIMIT, Math.max(1, limit - rows.length + 1)),
+              ...(cursor !== undefined ? { from_record_id: cursor } : {}),
+              ...(over ? { from_speed: over } : {}),
+              ...(typeof values.place === 'string'
+                ? { place_ids: [Number(values.place)] }
+                : {}),
+            },
+            ctx: {
+              what: `the ${name} report`,
+              ...(chunk.length === 1 ? { plate: chunk[0] as string } : {}),
+            },
+            emptyOn404: true,
+          })
+          .catch((error: unknown) => {
+            if (write) return stoppedRead(error);
+            throw error;
+          });
+        if (typeof answer === 'string' && write)
+          return { rows, strays, more, partial: answer };
+        const json = obj(answer);
+        const records = Array.isArray(json.records)
+          ? (json.records as Row[])
+          : [];
+        const batch: Row[] = [];
+        for (const r of records) {
+          const key = String(r.record_id ?? JSON.stringify(r));
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const side = outside(r.timestamp, w);
+          if (side) strays[side]++;
+          else batch.push(recordRow(r));
+        }
+        if (write) await write(batch);
+        else rows.push(...batch);
+        if (!write && rows.length >= limit) {
+          more = json.has_more === true || rows.length > limit;
+          break outer;
+        }
+        if (json.has_more !== true) break;
+        if (json.last_record_id == null || cursors.has(json.last_record_id)) {
+          if (write)
+            return {
+              rows,
+              strays,
+              more,
+              partial: 'Ituran did not return a new record cursor.',
+            };
+          break;
+        }
+        cursor = json.last_record_id;
+        cursors.add(cursor);
+      }
+    }
+  }
+  return { rows, strays, more };
+}
+
 export async function report(input: CommandInput): Promise<string> {
   const name = input.positionals[0] as string;
   if (!(name in BI) && !(name in OPERATIONAL)) {
@@ -469,6 +615,11 @@ export async function report(input: CommandInput): Promise<string> {
   if (input.values.drivers === true && !(name in BI))
     throw usage('--drivers applies to the daily, periodic and idle reports.');
   const { values } = input;
+  const output = exportOptions(values);
+  if (output && name === 'heat-map')
+    throw usage(
+      '--out applies to daily, periodic, idle, speed, events, engine, full and diagnostics reports.',
+    );
   if (values.group !== undefined) {
     if (
       !(name in BI) ||
@@ -497,8 +648,8 @@ export async function report(input: CommandInput): Promise<string> {
   const plates = [...new Set(input.positionals.slice(1).map(normalizePlate))];
   const acc = await account(ctx);
   return name in BI
-    ? biReport(ctx, input, name, plates, acc.zone)
-    : operational(ctx, input, name, plates, acc.zone);
+    ? biReport(ctx, input, name, plates, acc.zone, output)
+    : operational(ctx, input, name, plates, acc.zone, output);
 }
 
 const SAFETY: Record<string, string> = {

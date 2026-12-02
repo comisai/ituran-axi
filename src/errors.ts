@@ -25,6 +25,7 @@ export type ErrorCode =
   | 'unreachable'
   | 'busy'
   | 'output_too_large'
+  | 'file_error'
   | 'internal_error';
 
 export type ErrorFields = Record<string, string | number>;

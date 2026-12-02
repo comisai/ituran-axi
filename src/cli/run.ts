@@ -53,6 +53,18 @@ const FIELDS: FlagSpec = {
   value: '<a,b>',
   summary: 'Columns to show; --help lists them',
 };
+const EXPORT_FLAGS: Record<string, FlagSpec> = {
+  out: {
+    type: 'string',
+    value: '<path.csv|path.jsonl>',
+    summary:
+      'Write all matching rows to a file of up to 128 MiB and print a summary',
+  },
+  force: {
+    type: 'boolean',
+    summary: 'With --out: replace an existing file',
+  },
+};
 const WINDOW: Record<string, FlagSpec> = {
   since: {
     type: 'string',
@@ -103,6 +115,7 @@ export const COMMANDS: readonly Spec[] = [
     name: 'vehicles',
     args: [{ name: '<text>', required: false, variadic: true }],
     flags: {
+      ...EXPORT_FLAGS,
       fields: {
         ...FIELDS,
         summary:
@@ -131,6 +144,7 @@ export const COMMANDS: readonly Spec[] = [
     name: 'where',
     args: [{ name: '<plate>', required: false, variadic: true }],
     flags: {
+      ...EXPORT_FLAGS,
       all: {
         type: 'boolean',
         summary: 'Every vehicle (the default with no plates)',
@@ -168,6 +182,7 @@ export const COMMANDS: readonly Spec[] = [
     args: [{ name: '<plate>', required: false, variadic: true }],
     flags: {
       ...WINDOW,
+      ...EXPORT_FLAGS,
       by: {
         type: 'string',
         value: 'plate',
@@ -214,6 +229,7 @@ export const COMMANDS: readonly Spec[] = [
     name: 'odometer',
     args: [{ name: '<plate>', required: false, variadic: true }],
     flags: {
+      ...EXPORT_FLAGS,
       all: { type: 'boolean', summary: 'Every vehicle' },
       limit: LIMIT,
       page: PAGE,
@@ -245,6 +261,7 @@ export const COMMANDS: readonly Spec[] = [
     name: 'drivers',
     args: [{ name: '<text>', required: false, variadic: true }],
     flags: {
+      ...EXPORT_FLAGS,
       fields: {
         ...FIELDS,
         summary: 'Columns: id, name, code, blocked, managed_code, phone, email',
@@ -391,6 +408,7 @@ export const COMMANDS: readonly Spec[] = [
     name: 'diagnostics',
     args: [{ name: '<plate>', required: false, variadic: true }],
     flags: {
+      ...EXPORT_FLAGS,
       all: { type: 'boolean', summary: 'Every vehicle the account sees' },
       names: {
         type: 'string',
@@ -417,6 +435,7 @@ export const COMMANDS: readonly Spec[] = [
     ],
     flags: {
       ...WINDOW,
+      ...EXPORT_FLAGS,
       drivers: {
         type: 'boolean',
         summary: 'By driver instead of by vehicle (daily, periodic, idle)',

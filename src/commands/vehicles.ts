@@ -6,6 +6,7 @@
 import type { CommandInput } from '../cli/table.ts';
 import { AxiError } from '../errors.ts';
 import { distanceKm, parsePoint, pointOf, roundKm } from '../geo.ts';
+import { exportFile, exportOptions, exportPages } from '../output/export.ts';
 import { normalizePlate } from '../plates.ts';
 import { age, ageMinutes, ageSeconds, parseSpan } from '../time.ts';
 import {
@@ -110,7 +111,7 @@ export function vehicleRow(v: Row, now: Date, zone: string): Row {
 
 const LIST_COLUMNS = ['plate', 'name', 'model', 'status'];
 const WHERE_COLUMNS = ['plate', 'age', 'status', 'speed', 'address'];
-const KNOWN = [
+const VEHICLE_COLUMNS = [
   'plate',
   'name',
   'model',
@@ -132,8 +133,8 @@ const KNOWN = [
   'odometer',
   'driver',
   'places',
-  'km',
 ];
+const KNOWN = [...VEHICLE_COLUMNS, 'km'];
 
 export function listPage(
   ctx: Ctx,
@@ -228,9 +229,12 @@ function searchPage(
 export async function vehicles(input: CommandInput): Promise<string> {
   const ctx = open(input);
   const { values, positionals } = input;
+  const output = exportOptions(values);
   const limit = intFlag(values.limit, 'limit', 20, 1, MAX_PAGE);
   const page = intFlag(values.page, 'page', 1, 1, 100_000);
-  const columns = columnsFlag(values.fields, LIST_COLUMNS, KNOWN);
+  const columns = output
+    ? VEHICLE_COLUMNS
+    : columnsFlag(values.fields, LIST_COLUMNS, KNOWN);
   const text = positionals.join(' ').trim();
   // These columns come from the realtime blocks: position, driver, places.
   const needsRealtime = columns.some((c) =>
@@ -255,44 +259,72 @@ export async function vehicles(input: CommandInput): Promise<string> {
     : [];
   const acc = needsRealtime ? await account(ctx) : null;
   const zone = acc?.zone ?? 'UTC';
+  const allVehicles = listPage(ctx, realtime, additional);
+  const plateSearch = /^[\d\s-]+$/.test(text);
+  const part = plateSearch ? text.replace(/[\s-]+/g, '') : '';
+  const search = searchPage(
+    ctx,
+    {
+      wildcard_filter: plateSearch
+        ? { license_plate: part }
+        : { nickname: text },
+    },
+    realtime,
+    additional,
+  );
+  const needle = text.toLowerCase();
+  const matchesModel = (v: Row) =>
+    [v.make_name, v.model_name, v.color, v.model_year].some(
+      (f) => typeof f === 'string' && f.toLowerCase().includes(needle),
+    );
+  if (output) {
+    return exportFile(output, columns, async (write) => {
+      let leftOut = 0;
+      let found = false;
+      let matched = text
+        ? plateSearch
+          ? 'plate search'
+          : 'name search'
+        : 'all vehicles';
+      const emit = async (rows: Row[]) => {
+        if (rows.length) found = true;
+        await write(rows.map((v) => vehicleRow(v, ctx.now, zone)));
+      };
+      let partial = await exportPages(
+        text ? search : allVehicles,
+        WALK_PAGE,
+        emit,
+      );
+      if (text && !plateSearch && !found && !partial) {
+        matched = 'make, model, color or year search';
+        partial = await exportPages(allVehicles, WALK_PAGE, async (rows) => {
+          const hits = rows.filter(matchesModel);
+          leftOut += rows.length - hits.length;
+          await emit(hits);
+        });
+      }
+      return {
+        zone,
+        matched,
+        left_out: leftOut,
+        ...(partial ? { partial } : {}),
+      };
+    });
+  }
   let got: { rows: Row[]; total: number | null };
   let how = '';
   if (!text) {
-    got = await windowRows(listPage(ctx, realtime, additional), page, limit);
-  } else if (/^[\d\s-]+$/.test(text)) {
-    const part = text.replace(/[\s-]+/g, '');
-    got = await windowRows(
-      searchPage(
-        ctx,
-        { wildcard_filter: { license_plate: part } },
-        realtime,
-        additional,
-      ),
-      page,
-      limit,
-    );
+    got = await windowRows(allVehicles, page, limit);
+  } else if (plateSearch) {
+    got = await windowRows(search, page, limit);
     how = ` with ${part} in the plate`;
   } else {
-    got = await windowRows(
-      searchPage(
-        ctx,
-        { wildcard_filter: { nickname: text } },
-        realtime,
-        additional,
-      ),
-      page,
-      limit,
-    );
+    got = await windowRows(search, page, limit);
     how = ` named like "${text}"`;
     if (got.total === 0 && page === 1) {
       // Ituran searches names only; make, model and color are matched here.
-      const all = await walkAll(listPage(ctx, realtime, additional), WALK_PAGE);
-      const needle = text.toLowerCase();
-      const hits = all.rows.filter((v) =>
-        [v.make_name, v.model_name, v.color, v.model_year].some(
-          (f) => typeof f === 'string' && f.toLowerCase().includes(needle),
-        ),
-      );
+      const all = await walkAll(allVehicles, WALK_PAGE);
+      const hits = all.rows.filter(matchesModel);
       got = { rows: hits.slice(0, limit), total: hits.length };
       how = ` matching "${text}" by make, model or color`;
     }
@@ -393,6 +425,7 @@ export async function vehicle(input: CommandInput): Promise<string> {
 export async function where(input: CommandInput): Promise<string> {
   const ctx = open(input);
   const { values } = input;
+  const output = exportOptions(values);
   const plates = input.positionals.map(normalizePlate);
   if (plates.length && values.all === true)
     throw new AxiError('usage', 'Give plates or --all, not both.');
@@ -409,11 +442,13 @@ export async function where(input: CommandInput): Promise<string> {
       '--within takes kilometres, such as 5, and needs --near <lat,lon>.',
     );
   }
-  const columns = columnsFlag(
-    values.fields,
-    near ? ['plate', 'km', 'age', 'status', 'address'] : WHERE_COLUMNS,
-    KNOWN,
-  );
+  const columns = output
+    ? KNOWN
+    : columnsFlag(
+        values.fields,
+        near ? ['plate', 'km', 'age', 'status', 'address'] : WHERE_COLUMNS,
+        KNOWN,
+      );
   const staleMin =
     typeof values.stale === 'string' ? parseSpan(values.stale, 'stale') : null;
   const realtime = columns.some((c) =>
@@ -424,36 +459,59 @@ export async function where(input: CommandInput): Promise<string> {
   const additional = columns.some((c) => ['groups', 'group_ids'].includes(c))
     ? ['VehicleGroup']
     : [];
-  let raw: Row[];
-  let partial: string | undefined;
-  let missing: string[] = [];
-  if (plates.length) {
-    const unique = [...new Set(plates)];
-    const got = await searchPage(
-      ctx,
-      { license_plates: unique },
-      realtime,
-      additional,
-    )(1, Math.max(10, unique.length));
-    raw = got.rows;
-    const found = new Set(raw.map((v) => str(v.license_plate)));
-    missing = unique.filter((p) => !found.has(p));
-  } else {
-    const all = await walkAll(listPage(ctx, realtime, additional), WALK_PAGE);
-    raw = all.rows;
-    partial = all.partial;
-  }
-  const rows = raw.map((v) => {
+  const unique = [...new Set(plates)];
+  const fetchPage = unique.length
+    ? searchPage(ctx, { license_plates: unique }, realtime, additional)
+    : listPage(ctx, realtime, additional);
+  const positionRow = (v: Row) => {
     const r = vehicleRow(v, ctx.now, acc.zone);
     const at = pointOf(r.lat, r.lon);
     if (near) r.km = at ? roundKm(distanceKm(near, at)) : null;
     return r;
-  });
+  };
   const threshold = staleMin ?? 24 * 60;
   const staleOf = (r: Row) => {
     const m = ageMinutes(r.time, ctx.now, acc.zone);
     return m === null || m > threshold;
   };
+  const withinRange = (r: Row) =>
+    r.km !== null && (within === null || (r.km as number) <= within);
+  if (output) {
+    return exportFile(output, columns, async (write) => {
+      let leftOut = 0;
+      const partial = await exportPages(fetchPage, WALK_PAGE, async (batch) => {
+        const rows = batch.map(positionRow);
+        const hits = rows.filter(
+          (r) => (staleMin === null || staleOf(r)) && (!near || withinRange(r)),
+        );
+        leftOut += rows.length - hits.length;
+        await write(hits);
+      });
+      return {
+        zone: acc.zone,
+        matched:
+          near || staleMin !== null
+            ? 'requested position filters'
+            : 'last positions',
+        left_out: leftOut,
+        ...(partial ? { partial } : {}),
+      };
+    });
+  }
+  let raw: Row[];
+  let partial: string | undefined;
+  let missing: string[] = [];
+  if (plates.length) {
+    const got = await fetchPage(1, Math.max(10, unique.length));
+    raw = got.rows;
+    const found = new Set(raw.map((v) => str(v.license_plate)));
+    missing = unique.filter((p) => !found.has(p));
+  } else {
+    const all = await walkAll(fetchPage, WALK_PAGE);
+    raw = all.rows;
+    partial = all.partial;
+  }
+  const rows = raw.map(positionRow);
   const byStatus = new Map<string, number>();
   for (const r of rows) {
     const s = typeof r.status === 'string' && r.status ? r.status : 'unknown';
@@ -474,9 +532,7 @@ export async function where(input: CommandInput): Promise<string> {
   if (near) {
     // Nearest first; a vehicle with no position cannot be placed.
     selected = selected
-      .filter(
-        (r) => r.km !== null && (within === null || (r.km as number) <= within),
-      )
+      .filter(withinRange)
       .sort((a, b) => (a.km as number) - (b.km as number));
   }
   const offset = (page - 1) * limit;
