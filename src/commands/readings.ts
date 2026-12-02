@@ -4,14 +4,21 @@
 
 import type { CommandInput } from '../cli/table.ts';
 import { usage } from '../errors.ts';
+import {
+  exportFile,
+  exportOptions,
+  exportPages,
+  stoppedRead,
+} from '../output/export.ts';
 import { normalizePlate } from '../plates.ts';
-import { age, windowOf } from '../time.ts';
+import { age, clamped, windowOf } from '../time.ts';
 import { pickColumns } from './catalog.ts';
 import {
   account,
   api,
   type Ctx,
   countLine,
+  type FetchPage,
   intFlag,
   listOutput,
   MAX_PAGE,
@@ -26,6 +33,16 @@ import { flatScalars } from './trips.ts';
 
 const obj = (v: unknown): Row =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Row) : {};
+const DIAGNOSTIC_COLUMNS = [
+  'plate',
+  'channel',
+  'label',
+  'value',
+  'time',
+  'age',
+  'speed',
+];
+const ODOMETER_COLUMNS = ['plate', 'km', 'reliability', 'time', 'age'];
 
 function readingRows(
   plate: unknown,
@@ -53,6 +70,7 @@ function readingRows(
 export async function diagnostics(input: CommandInput): Promise<string> {
   const ctx = open(input);
   const { values } = input;
+  const output = exportOptions(values);
   const plates = [...new Set(input.positionals.map(normalizePlate))];
   const every = values.all === true;
   if (every === plates.length > 0)
@@ -72,12 +90,13 @@ export async function diagnostics(input: CommandInput): Promise<string> {
       : [];
   let rows: Row[] = [];
   let summary: string;
+  const matchChannel = (r: Row) => names.includes(String(r.channel));
   if (values.history === true) {
     if (plates.length !== 1)
       throw usage('--history reads one vehicle: give one plate.');
     // Ituran keeps history reads to one day.
     const w = windowOf({ date: str(values.date) }, acc.zone, ctx.now, '24h');
-    const all = await walkAll(async (page_number, page_size) => {
+    const fetchPage: FetchPage = async (page_number, page_size) => {
       const json = await ctx.client.read({
         method: 'POST',
         path: api(ctx, '/diagnostics/history'),
@@ -95,53 +114,93 @@ export async function diagnostics(input: CommandInput): Promise<string> {
         rows: rowsOf(json, 'records'),
         total: json === null ? 0 : totalOf(json),
       };
-    }, 100);
-    for (const rec of all.rows) {
-      rows.push(
-        ...readingRows(rec.license_plate, rec.diagnostics, ctx.now, acc.zone, {
+    };
+    const readings = (batch: Row[]) =>
+      batch.flatMap((rec) =>
+        readingRows(rec.license_plate, rec.diagnostics, ctx.now, acc.zone, {
           time: rec.timestamp,
           speed: rec.speed ?? null,
         }),
       );
+    if (output) {
+      return exportFile(output, DIAGNOSTIC_COLUMNS, async (write) => {
+        let leftOut = 0;
+        const partial = await exportPages(fetchPage, 100, async (batch) => {
+          const all = readings(batch);
+          const hits = names.length ? all.filter(matchChannel) : all;
+          leftOut += all.length - hits.length;
+          await write(hits);
+        });
+        return {
+          window: `${w.from} to ${w.to}`,
+          zone: acc.zone,
+          matched: names.length
+            ? 'requested channels on the vehicle'
+            : 'all channels on the vehicle',
+          left_out: leftOut,
+          clamped: clamped(w).clamped ?? false,
+          ...(partial ? { partial } : {}),
+        };
+      });
     }
-    if (names.length)
-      rows = rows.filter((r) => names.includes(String(r.channel)));
+    const all = await walkAll(fetchPage, 100);
+    rows = readings(all.rows);
+    if (names.length) rows = rows.filter(matchChannel);
     summary = `${rows.length} readings for ${plates[0]} from ${w.from} to ${w.to}${all.partial ? ` (partial: ${all.partial})` : ''}`;
   } else {
     // "*" asks for every vehicle the account sees; pages go by vehicle.
-    const all = await walkAll(
-      async (page_number, page_size) => {
-        const json = await ctx.client.read({
-          method: 'POST',
-          path: api(ctx, '/diagnostics'),
-          body: {
-            filter: {
-              license_plates: every ? ['*'] : plates,
-              ...(names.length ? { diagnostic_names: names } : {}),
-            },
+    const fetchPage: FetchPage = async (page_number, page_size) => {
+      const json = await ctx.client.read({
+        method: 'POST',
+        path: api(ctx, '/diagnostics'),
+        body: {
+          filter: {
+            license_plates: every ? ['*'] : plates,
+            ...(names.length ? { diagnostic_names: names } : {}),
           },
-          query: { page_number, page_size },
-          ctx: {
-            what: 'diagnostics',
-            ...(plates.length === 1 ? { plate: plates[0] as string } : {}),
+        },
+        query: { page_number, page_size },
+        ctx: {
+          what: 'diagnostics',
+          ...(plates.length === 1 ? { plate: plates[0] as string } : {}),
+        },
+        emptyOn404: true,
+      });
+      return {
+        rows: rowsOf(json, 'vehicles'),
+        total: json === null ? 0 : totalOf(json),
+      };
+    };
+    const size = every ? 500 : Math.max(10, plates.length);
+    const readings = (v: Row) =>
+      readingRows(v.license_plate, v.diagnostics, ctx.now, acc.zone);
+    if (output) {
+      return exportFile(output, DIAGNOSTIC_COLUMNS, async (write) => {
+        let leftOut = 0;
+        const partial = await exportPages(
+          fetchPage,
+          Math.min(size, 500),
+          async (batch) => {
+            const all = batch.flatMap(readings);
+            const hits = names.length ? all.filter(matchChannel) : all;
+            leftOut += all.length - hits.length;
+            await write(hits);
           },
-          emptyOn404: true,
-        });
+        );
         return {
-          rows: rowsOf(json, 'vehicles'),
-          total: json === null ? 0 : totalOf(json),
+          zone: acc.zone,
+          matched: names.length
+            ? 'latest readings for requested channels'
+            : 'latest readings',
+          left_out: leftOut,
+          ...(partial ? { partial } : {}),
         };
-      },
-      every ? 500 : Math.max(10, plates.length),
-    );
+      });
+    }
+    const all = await walkAll(fetchPage, size);
     let reporting = 0;
     for (const v of all.rows) {
-      const found = readingRows(
-        v.license_plate,
-        v.diagnostics,
-        ctx.now,
-        acc.zone,
-      );
+      const found = readings(v);
       if (found.length) reporting++;
       rows.push(...found);
     }
@@ -338,8 +397,8 @@ export async function temps(input: CommandInput): Promise<string> {
   });
 }
 
-async function allPlates(ctx: Ctx): Promise<string[]> {
-  const all = await walkAll(async (page_number, page_size) => {
+function odometerFleet(ctx: Ctx): FetchPage {
+  return async (page_number, page_size) => {
     const json = await ctx.client.read({
       method: 'GET',
       path: api(ctx, '/vehicles'),
@@ -351,49 +410,89 @@ async function allPlates(ctx: Ctx): Promise<string[]> {
       rows: rowsOf(json, 'vehicles'),
       total: json === null ? 0 : totalOf(json),
     };
-  }, 500);
-  return all.rows
-    .map((v) => str(v.license_plate))
-    .filter((p): p is string => !!p);
+  };
+}
+
+function listedPlates(rows: Row[]): string[] {
+  return rows.map((v) => str(v.license_plate)).filter((p): p is string => !!p);
+}
+
+async function readOdometers(ctx: Ctx, chunk: string[]) {
+  // This route pages through its body, not its query. The batch fits on one page.
+  return ctx.client.read({
+    method: 'POST',
+    path: api(ctx, '/virtual-odometer'),
+    body: {
+      license_plates: chunk,
+      page_number: 1,
+      page_size: Math.max(10, chunk.length),
+    },
+    ctx: { what: 'odometer estimates' },
+    emptyOn404: true,
+  });
+}
+
+function odometerRow(p: Row, now: Date, zone: string): Row {
+  return {
+    plate: p.license_plate ?? null,
+    km:
+      typeof p.virtual_odometer === 'number'
+        ? Math.round(p.virtual_odometer)
+        : null,
+    reliability: p.reliability ?? null,
+    age: age(p.timestamp, now, zone),
+  };
 }
 
 export async function odometer(input: CommandInput): Promise<string> {
   const ctx = open(input);
   const { values } = input;
+  const output = exportOptions(values);
   const limit = intFlag(values.limit, 'limit', 20, 1, MAX_PAGE);
   const acc = await account(ctx);
   let plates = [...new Set(input.positionals.map(normalizePlate))];
+  if (!plates.length && values.all !== true)
+    throw usage('Give plates, or --all for every vehicle.');
+  const toRow = (p: Row) => odometerRow(p, ctx.now, acc.zone);
+  if (output) {
+    return exportFile(output, ODOMETER_COLUMNS, async (write) => {
+      const readBatch = async (chunk: string[]) => {
+        if (!chunk.length) return;
+        const json = await readOdometers(ctx, chunk);
+        await write(
+          rowsOf(json, 'plates').map((p) => ({
+            ...toRow(p),
+            time: p.timestamp,
+          })),
+        );
+      };
+      let partial: string | undefined;
+      try {
+        if (!plates.length) {
+          partial = await exportPages(odometerFleet(ctx), 500, (rows) =>
+            readBatch(listedPlates(rows)),
+          );
+        } else {
+          for (let i = 0; i < plates.length; i += 500)
+            await readBatch(plates.slice(i, i + 500));
+        }
+      } catch (error) {
+        partial = stoppedRead(error);
+      }
+      return {
+        zone: acc.zone,
+        matched: 'available GPS odometer estimates',
+        ...(partial ? { partial } : {}),
+      };
+    });
+  }
   if (!plates.length) {
-    if (values.all !== true)
-      throw usage('Give plates, or --all for every vehicle.');
-    plates = await allPlates(ctx);
+    plates = listedPlates((await walkAll(odometerFleet(ctx), 500)).rows);
   }
   const rows: Row[] = [];
-  // This route pages through its body, not its query.
   for (let i = 0; i < plates.length; i += 500) {
-    const chunk = plates.slice(i, i + 500);
-    const json = await ctx.client.read({
-      method: 'POST',
-      path: api(ctx, '/virtual-odometer'),
-      body: {
-        license_plates: chunk,
-        page_number: 1,
-        page_size: Math.max(10, chunk.length),
-      },
-      ctx: { what: 'odometer estimates' },
-      emptyOn404: true,
-    });
-    for (const p of rowsOf(json, 'plates')) {
-      rows.push({
-        plate: p.license_plate ?? null,
-        km:
-          typeof p.virtual_odometer === 'number'
-            ? Math.round(p.virtual_odometer)
-            : null,
-        reliability: p.reliability ?? null,
-        age: age(p.timestamp, ctx.now, acc.zone),
-      });
-    }
+    const json = await readOdometers(ctx, plates.slice(i, i + 500));
+    rows.push(...rowsOf(json, 'plates').map(toRow));
   }
   return listOutput({
     key: 'odometers',

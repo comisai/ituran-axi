@@ -9,6 +9,43 @@ grades take at most 1,000 rows a page.
 
 Run commands in sequence. Commands for the same host user take a process lock, with a 400 ms gap between commands. The lock directory defaults to `/tmp/ituran-axi-<uid>`, independent of per-command temporary and cache directories. Wrappers with private filesystem namespaces must set `ITURAN_AXI_LOCK_DIR` to one writable directory shared by every command. If the selected directory is unavailable, reads continue without process locking. Separate users or hosts need external coordination. Abandoned locks recover automatically. Reads use the absolute epoch-millisecond `COMIS_DEADLINE` supplied by the caller, or a 25-second overall budget when none is supplied. Requests leave one second for output and cleanup. A confirmed write has at most 55 seconds overall; an earlier `COMIS_DEADLINE` shortens it. Both wait at most 30 seconds for the lock, within the overall budget. Lock contention returns `busy` without sending a request. Other read timeouts return `unreachable`; ask for a shorter window before trying again. A write timeout can follow an applied change or a pending card: do not repeat it; inspect Comis actions or read the account first. `trips`, including `--by plate`, accepts at most 56 days; `--limit` only limits output rows.
 
+## Analyze a month of trips in DuckDB
+
+Export once, check that stdout says `complete: true`, then query the file as often as needed. For a calendar month, give its first and last dates with `--from` and `--to`.
+
+```sh
+ituran-axi trips --since 30d --out trips.csv
+```
+
+```sql
+SELECT plate, count(*) AS trips, round(sum(km), 1) AS km,
+       round(sum(duration_seconds) / 3600.0, 1) AS driving_hours
+FROM read_csv_auto('trips.csv', types = {'plate': 'VARCHAR', 'id': 'VARCHAR'})
+GROUP BY plate
+ORDER BY km DESC;
+```
+
+Run the SQL in DuckDB. If you only need a vehicle-level summary, export `ituran-axi trips --since 30d --by plate --out by-plate.csv`. That includes vehicles with zero trips. For JSON Lines, use `.jsonl` and DuckDB's `read_ndjson_auto`. An empty export has a header in CSV and zero lines in JSON Lines.
+
+The export is limited to 128 MiB. Use a new path or `--force` when replacing an export. Check `complete` before using the rows for totals. On an incomplete file, `rows` and `left_out` describe only what was fetched, and `partial` explains why the read stopped. Snapshot lists have no time window. Apply an `ORDER BY` in SQL when order matters.
+
+### Export columns
+
+Each command uses the columns below in the listed order in both formats. CSV uses empty fields for null and JSON text for array values. JSON Lines uses JSON null and arrays directly. Plates are text. Treat IDs and driver codes as identifiers, including large integers that Ituran returns as text. Times without an offset are local to the account's time zone, listed as `zone` in the summary. Coordinates are decimal degrees. Speed and speed limits are in km/h. Ages without a unit in the column name are display strings such as `3m`, `2h` or `5d`.
+
+| Command | Columns and units |
+| --- | --- |
+| `trips` | `id, plate, start, end, km, driver, duration_seconds, idle_minutes, max_speed, safety, events, from, to, status, start_lat, start_lon, end_lat, end_lon`. Distance is rounded to 0.1 km. `safety` is Ituran's grade and `events` counts safety events. `from` and `to` are addresses. |
+| `trips --by plate` | `plate, trips, km, km_per_day, max_speed, driving_seconds, days`. Distance per day uses the full window length. `days` counts distinct local days on which a matched trip started. |
+| `report daily\|periodic\|idle` | `date, period_start, period_end, license_plate, license_plates, driver_code, driver_codes, km, driving_seconds, idle_seconds, working_seconds, trips_count, idle_percentage`. `idle_percentage` is Ituran's percentage, where returned. A field absent from the selected report is null. With `--group`, rows use current listed membership and mileage can be summed locally. |
+| `report speed\|events\|engine\|full\|diagnostics` | `time, plate, event, speed, address, driver, lat, lon, odometer, id, driver_id, places, place_ids`. Odometer is in km. Multiple event or place names are separated by semicolons and place IDs by spaces. |
+| `vehicles` and `where` | `plate, name, model, make, year, status, color, age, age_seconds, driver_id, groups, group_ids, time, speed, limit, lat, lon, address, odometer, driver, places`. `where` adds `km`, the distance from `--near` when supplied. Odometer is in km. Group and place names are separated by semicolons and group IDs by spaces. |
+| `drivers` | `id, name, code, blocked, managed_code`. |
+| `diagnostics` | `plate, channel, label, value, time, age, speed`. `value` keeps the units of the sensor channel. `speed` is reported for history when available. |
+| `odometer` | `plate, km, reliability, time, age`. Distance is a GPS estimate rounded to whole km. `reliability` is Ituran's value. |
+
+## Fleet lookups
+
 **Vehicles not seen for two days**
 ```sh
 ituran-axi where --stale 48h --limit 2000

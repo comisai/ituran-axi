@@ -10,9 +10,17 @@
 import type { Account } from '../account.ts';
 import type { CommandInput } from '../cli/table.ts';
 import { AxiError, usage } from '../errors.ts';
+import {
+  type ExportOptions,
+  exportFile,
+  exportOptions,
+  exportPages,
+  type WriteRows,
+} from '../output/export.ts';
 import { normalizePlate } from '../plates.ts';
 import {
   clamped,
+  durationSeconds,
   hoursMinutes,
   localTime,
   naiveMs,
@@ -181,6 +189,7 @@ function tripPages(ctx: Ctx, plates: string[], span: Window): FetchPage {
 export async function trips(input: CommandInput): Promise<string> {
   const ctx = open(input);
   const { values } = input;
+  const output = exportOptions(values);
   const plates = [...new Set(input.positionals.map(normalizePlate))];
   const acc = await account(ctx);
   const w = windowOf(windowFlags(values), acc.zone, ctx.now, '24h');
@@ -198,7 +207,15 @@ export async function trips(input: CommandInput): Promise<string> {
   if (by !== undefined) {
     if (by !== 'plate')
       throw usage('--by takes plate: one row per vehicle over the window.');
-    return tripsByPlate(input, ctx, acc, w, plates);
+    return tripsByPlate(input, ctx, acc, w, plates, output);
+  }
+  if (output) {
+    return exportFile(output, TRIP_EXPORT_COLUMNS, async (write) => {
+      const facts = await exportTrips(ctx, plates, w, (rows) =>
+        write(rows.map(tripExportRow)),
+      );
+      return { ...tripExportWindow(w, acc.zone), ...facts };
+    });
   }
   const limit = intFlag(values.limit, 'limit', 20, 1, MAX_PAGE);
   const page = intFlag(values.page, 'page', 1, 1, 100_000);
@@ -273,6 +290,86 @@ export async function trips(input: CommandInput): Promise<string> {
   });
 }
 
+const TRIP_EXPORT_COLUMNS = [
+  'id',
+  'plate',
+  'start',
+  'end',
+  'km',
+  'driver',
+  'duration_seconds',
+  'idle_minutes',
+  'max_speed',
+  'safety',
+  'events',
+  'from',
+  'to',
+  'status',
+  'start_lat',
+  'start_lon',
+  'end_lat',
+  'end_lon',
+];
+const BY_EXPORT_COLUMNS = [
+  'plate',
+  'trips',
+  'km',
+  'km_per_day',
+  'max_speed',
+  'driving_seconds',
+  'days',
+];
+
+function tripExportRow(t: Row): Row {
+  return {
+    ...tripRow(t),
+    duration_seconds: durationSeconds(t.duration_in_seconds),
+    idle_minutes:
+      typeof t.idle_duration_in_minutes === 'number'
+        ? t.idle_duration_in_minutes
+        : null,
+  };
+}
+
+function tripExportWindow(w: Window, zone: string): Row {
+  return {
+    window: `${w.from} to ${w.to}`,
+    matched: MATCHED,
+    clamped: clamped(w).clamped ?? false,
+    zone,
+  };
+}
+
+async function exportTrips(
+  ctx: Ctx,
+  plates: string[],
+  w: Window,
+  consume: WriteRows,
+) {
+  const seen = new Set<unknown>();
+  let leftOut = 0;
+  for (const span of splitWindow(w, TRIP_SPAN_DAYS)) {
+    const partial = await exportPages(
+      tripPages(ctx, plates, span),
+      MAX_PAGE,
+      async (rows) => {
+        const hits = rows.filter((t) => {
+          if (t.trip_id != null) {
+            if (seen.has(t.trip_id)) return false;
+            seen.add(t.trip_id);
+          }
+          if (!outside(endOf(t), w)) return true;
+          leftOut++;
+          return false;
+        });
+        await consume(hits);
+      },
+    );
+    if (partial) return { left_out: leftOut, partial };
+  }
+  return { left_out: leftOut };
+}
+
 const kmOf = (rows: Row[]) =>
   Math.round(
     rows.reduce((s, r) => s + (typeof r.km === 'number' ? r.km : 0), 0) * 10,
@@ -331,6 +428,7 @@ async function tripsByPlate(
   acc: Account,
   w: Window,
   plates: string[],
+  output: ExportOptions | undefined,
 ): Promise<string> {
   const { values } = input;
   const limit = intFlag(values.limit, 'limit', 20, 1, MAX_PAGE);
@@ -340,6 +438,85 @@ async function tripsByPlate(
     ['plate', 'trips', 'km', 'km_per_day', 'max_speed'],
     BY_KNOWN,
   );
+  const key = (plate: string) => plate.replace(/[\s-]+/g, '').toUpperCase();
+  const tally = new Map<string, Tally & { plate: string }>();
+  const fresh = (plate: string) => ({
+    plate,
+    trips: 0,
+    km: 0,
+    max: null,
+    seconds: 0,
+    days: new Set<string>(),
+  });
+  const includePlate = (plate: string) => {
+    if (!tally.has(key(plate))) tally.set(key(plate), fresh(plate));
+  };
+  let tripCount = 0;
+  const addTrip = (t: Row, plate: string) => {
+    tripCount++;
+    const a = tally.get(key(plate)) ?? fresh(plate);
+    a.trips++;
+    if (typeof t.distance === 'number' && t.distance > 0) a.km += t.distance;
+    if (typeof t.max_speed === 'number')
+      a.max = a.max === null ? t.max_speed : Math.max(a.max, t.max_speed);
+    if (typeof t.duration_in_seconds === 'number')
+      a.seconds += t.duration_in_seconds;
+    const day = (
+      str(obj(t.start_location).timestamp) ?? str(obj(t.end_location).timestamp)
+    )?.slice(0, 10);
+    if (day) a.days.add(day);
+    tally.set(key(plate), a);
+  };
+  const days =
+    ((naiveMs(w.to) as number) - (naiveMs(w.from) as number) + 1000) /
+    86_400_000;
+  const summedRows = () =>
+    [...tally.values()]
+      .map(
+        (a): Row => ({
+          plate: a.plate,
+          trips: a.trips,
+          km: round1(a.km),
+          km_per_day: days > 0 ? round1(a.km / days) : null,
+          max_speed: a.max,
+          ...(output
+            ? { driving_seconds: a.seconds }
+            : { driving: hoursMinutes(a.seconds) }),
+          days: a.days.size,
+        }),
+      )
+      .sort(
+        (x, y) =>
+          (y.km as number) - (x.km as number) ||
+          String(x.plate).localeCompare(String(y.plate)),
+      );
+  if (output) {
+    return exportFile(output, BY_EXPORT_COLUMNS, async (write) => {
+      // Include explicit plates first so their spelling matches the normal view.
+      plates.forEach(includePlate);
+      const facts = await exportTrips(ctx, plates, w, async (rows) => {
+        for (const row of rows) {
+          const plate = str(row.license_plate);
+          if (plate) addTrip(row, plate);
+        }
+      });
+      const fleetPartial =
+        !plates.length && !facts.partial
+          ? await exportPages(listPage(ctx), WALK_PAGE, async (rows) => {
+              for (const row of rows) {
+                const plate = str(row.license_plate);
+                if (plate) includePlate(plate);
+              }
+            })
+          : undefined;
+      await write(summedRows());
+      return {
+        ...tripExportWindow(w, acc.zone),
+        ...facts,
+        ...(fleetPartial ? { partial: `Vehicle roster: ${fleetPartial}` } : {}),
+      };
+    });
+  }
   const [walks, fleet] = await Promise.all([
     Promise.all(
       splitWindow(w, TRIP_SPAN_DAYS).map((span) =>
@@ -354,67 +531,23 @@ async function tripsByPlate(
             .filter((p) => p !== undefined),
         ),
   ]);
-  const key = (plate: string) => plate.replace(/[\s-]+/g, '').toUpperCase();
-  const tally = new Map<string, Tally & { plate: string }>();
-  const fresh = (plate: string) => ({
-    plate,
-    trips: 0,
-    km: 0,
-    max: null,
-    seconds: 0,
-    days: new Set<string>(),
-  });
-  for (const plate of fleet)
-    if (!tally.has(key(plate))) tally.set(key(plate), fresh(plate));
+  fleet.forEach(includePlate);
   // A trip on a week's or a page's edge can come twice; it counts once.
   const seen = new Set<unknown>();
   const strays: Row[] = [];
-  let tripCount = 0;
-  for (const t of walks.flatMap((walk) => walk.rows)) {
-    const plate = str(t.license_plate);
-    if (!plate) continue;
-    if (t.trip_id !== undefined && t.trip_id !== null) {
-      if (seen.has(t.trip_id)) continue;
-      seen.add(t.trip_id);
+  for (const walk of walks) {
+    for (const t of walk.rows) {
+      const plate = str(t.license_plate);
+      if (!plate) continue;
+      if (t.trip_id != null) {
+        if (seen.has(t.trip_id)) continue;
+        seen.add(t.trip_id);
+      }
+      if (outside(endOf(t), w)) strays.push(t);
+      else addTrip(t, plate);
     }
-    if (outside(endOf(t), w)) {
-      strays.push(t);
-      continue;
-    }
-    tripCount++;
-    const a = tally.get(key(plate)) ?? fresh(plate);
-    a.trips++;
-    if (typeof t.distance === 'number' && t.distance > 0) a.km += t.distance;
-    if (typeof t.max_speed === 'number')
-      a.max = a.max === null ? t.max_speed : Math.max(a.max, t.max_speed);
-    if (typeof t.duration_in_seconds === 'number')
-      a.seconds += t.duration_in_seconds;
-    const day = (
-      str(obj(t.start_location).timestamp) ?? str(obj(t.end_location).timestamp)
-    )?.slice(0, 10);
-    if (day) a.days.add(day);
-    tally.set(key(plate), a);
   }
-  const days =
-    ((naiveMs(w.to) as number) - (naiveMs(w.from) as number) + 1000) /
-    86_400_000;
-  const all = [...tally.values()]
-    .map(
-      (a): Row => ({
-        plate: a.plate,
-        trips: a.trips,
-        km: round1(a.km),
-        km_per_day: days > 0 ? round1(a.km / days) : null,
-        max_speed: a.max,
-        driving: hoursMinutes(a.seconds),
-        days: a.days.size,
-      }),
-    )
-    .sort(
-      (x, y) =>
-        (y.km as number) - (x.km as number) ||
-        String(x.plate).localeCompare(String(y.plate)),
-    );
+  const all = summedRows();
   const rows = all.slice((page - 1) * limit, page * limit);
   const partial = walks.map((walk) => walk.partial).find(Boolean);
   const totalKm = round1(all.reduce((s, r) => s + (r.km as number), 0));

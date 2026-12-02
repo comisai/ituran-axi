@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0 — 2026-12-02
+
+- Export trips, per-vehicle trip totals, BI and operational reports, and fleet lists to UTF-8 CSV or JSON Lines with `--out`. Read each weekly trip window once, keep stdout compact, and label saved results from interrupted reads.
+- Publish exports atomically with a 128 MiB file limit. Use `--force` to replace an existing export.
+
 ## 0.2.2 — 2026-11-20
 
 - Cap `places --limit` at 500 for listings and name searches, returning a usage error before requests for larger values. The true service maximum is not established by the repository evidence; 500 is the conservative fallback already used by the name index. Use `--page` for more rows.

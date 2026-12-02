@@ -289,14 +289,11 @@ export function ageMinutes(
   );
 }
 
-/**
- * A duration as h:mm, from Ituran's two forms (ISO 8601 such as P2DT3H4M5S,
- * or a clock such as 05:38:35) or from seconds.
- */
-export function hoursMinutes(
+/** Seconds from an Ituran duration (ISO 8601, clock text, or a number). */
+export function durationSeconds(
   value: unknown,
   unit: 'seconds' | 'minutes' = 'seconds',
-): string | null {
+): number | null {
   let seconds: number | null = null;
   if (typeof value === 'number' && Number.isFinite(value)) {
     seconds = unit === 'minutes' ? value * 60 : value;
@@ -319,7 +316,16 @@ export function hoursMinutes(
         Number(clock[3] ?? 0);
     }
   }
-  if (seconds === null || seconds < 0) return null;
+  return seconds === null || seconds < 0 ? null : seconds;
+}
+
+/** A duration as h:mm, rounded to the nearest minute. */
+export function hoursMinutes(
+  value: unknown,
+  unit: 'seconds' | 'minutes' = 'seconds',
+): string | null {
+  const seconds = durationSeconds(value, unit);
+  if (seconds === null) return null;
   const total = Math.round(seconds / 60);
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }

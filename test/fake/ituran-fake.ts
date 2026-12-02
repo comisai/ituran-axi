@@ -49,6 +49,10 @@ export interface FakeOptions {
   biPartial?: boolean;
   /** Override BI distance with malformed/missing upstream data. */
   biDistance?: unknown;
+  /** Replace trips with this many synthetic rows per requested window. */
+  tripsPerWindow?: number;
+  /** Fail the second trip page to exercise an interrupted export. */
+  tripPageStop?: 'deadline' | 'rate_limit';
   /** Transport faults, without contacting Ituran. */
   stall?: 'headers' | 'body' | 'stream';
   /**
@@ -681,6 +685,13 @@ export async function startFake(options: FakeOptions = {}) {
         return list(hits, 'vehicles');
       }
       if (req.method === 'GET' && path === '/api/v2/trips') {
+        if (Number(q.get('page_number')) === 2) {
+          if (options.tripPageStop === 'deadline') return;
+          if (options.tripPageStop === 'rate_limit') {
+            res.setHeader('Retry-After', '0.01');
+            return send(481, { error_code: '481' });
+          }
+        }
         const plates = q.getAll('license_plates');
         if (plates.includes(NOT_TRACKED))
           return send(404, {
@@ -698,7 +709,7 @@ export async function startFake(options: FakeOptions = {}) {
           });
         const ends = (t: Row) => String((t.end_location as Row).timestamp);
         const starts = (t: Row) => String((t.start_location as Row).timestamp);
-        const hits = [
+        const hitRows = [
           ...(options.strayFleet ? strayFleetTrips() : []).filter((t) =>
             t.trip_status === 'trip_start'
               ? starts(t) <= to && ends(t) >= from
@@ -714,6 +725,22 @@ export async function startFake(options: FakeOptions = {}) {
         ].filter(
           (t) => !plates.length || plates.includes(String(t.license_plate)),
         );
+        const hits =
+          options.tripsPerWindow === undefined
+            ? hitRows
+            : Array.from({ length: options.tripsPerWindow }, (_, i) => {
+                const day = from.slice(0, 10);
+                const id =
+                  Math.floor(Date.parse(day) / 86_400_000) * 100_000 + i;
+                const row = trip(
+                  id,
+                  plates[0] ?? (PLATES[0] as string),
+                  day,
+                  0,
+                );
+                row.driver_name = 'דנה, "test"\nDriver';
+                return row;
+              });
         if (!hits.length)
           return send(404, {
             error_code: '404',

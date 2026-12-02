@@ -1,9 +1,9 @@
 // drivers and driver. Phone numbers and e-mail addresses are personal data:
-// they appear only with --fields or --full. A name search reads the driver
-// list live; nothing about drivers is written to disk.
+// they appear only with --fields or --full. A name search reads the driver list live.
 
 import type { CommandInput } from '../cli/table.ts';
 import { AxiError, usage } from '../errors.ts';
+import { exportFile, exportOptions, exportPages } from '../output/export.ts';
 import {
   api,
   columnsFlag,
@@ -40,19 +40,13 @@ function driverRow(d: Row): Row {
   };
 }
 
-const KNOWN = [
-  'id',
-  'name',
-  'code',
-  'blocked',
-  'managed_code',
-  'phone',
-  'email',
-];
+const EXPORT_COLUMNS = ['id', 'name', 'code', 'blocked', 'managed_code'];
+const KNOWN = [...EXPORT_COLUMNS, 'phone', 'email'];
 
 export async function drivers(input: CommandInput): Promise<string> {
   const ctx = open(input);
   const { values } = input;
+  const output = exportOptions(values);
   const limit = intFlag(values.limit, 'limit', 20, 1, DRIVER_PAGE);
   const page = intFlag(values.page, 'page', 1, 1, 100_000);
   const columns = columnsFlag(
@@ -74,19 +68,37 @@ export async function drivers(input: CommandInput): Promise<string> {
       total: json === null ? 0 : totalOf(json),
     };
   };
+  const needle = text.toLowerCase();
+  const match = (d: Row) =>
+    [d.name, d.code, d.managed_code].some(
+      (v) => v !== null && String(v).toLowerCase().includes(needle),
+    );
+  if (output) {
+    return exportFile(output, EXPORT_COLUMNS, async (write) => {
+      let leftOut = 0;
+      const partial = await exportPages(
+        fetchPage,
+        DRIVER_PAGE,
+        async (batch) => {
+          const rows = batch.map(driverRow);
+          const hits = text ? rows.filter(match) : rows;
+          leftOut += rows.length - hits.length;
+          await write(hits);
+        },
+      );
+      return {
+        matched: text ? 'driver name or code' : 'all drivers',
+        left_out: leftOut,
+        ...(partial ? { partial } : {}),
+      };
+    });
+  }
   let rows: Row[];
   let total: number | null;
   let partial: string | undefined;
   if (text) {
     const all = await walkAll(fetchPage, DRIVER_PAGE);
-    const needle = text.toLowerCase();
-    const hits = all.rows
-      .map(driverRow)
-      .filter((d) =>
-        [d.name, d.code, d.managed_code].some(
-          (v) => v !== null && String(v).toLowerCase().includes(needle),
-        ),
-      );
+    const hits = all.rows.map(driverRow).filter(match);
     total = hits.length;
     rows = hits.slice((page - 1) * limit, page * limit);
     partial = all.partial;
