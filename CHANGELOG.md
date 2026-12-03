@@ -1,9 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 — 2026-12-03
 
-- Report a missing or unsupported account time zone before reading local times or trip windows. Refresh cached UTC guesses from earlier versions.
-- Check explicit trip plates against the account. Report missing plates by name and keep the mileage for account vehicles in mixed requests and exports.
+- Commands that need the account time zone exit 1 with `code: ituran_error` if the zone is missing or unsupported. The CLI refreshes cached UTC guesses from older versions.
+- When every explicit plate in a `trips` request is absent from the account, the command exits 1 with `code: not_found` and lists the missing plates. For a mixed request, the successful TOON result or export receipt includes a top-level `not_found` text field naming the missing plates. Trip rows, per-plate totals and exported rows cover only the matched vehicles. A matched vehicle with no trips can still have a zero total.
 
 ## 0.3.0 — 2026-12-02
 
