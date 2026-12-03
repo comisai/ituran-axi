@@ -80,6 +80,8 @@ Position fields include `age_seconds` alongside the rounded `age`, plus `driver_
 
 A **window** is `--since 90m|24h|7d`, `--from <t> [--to <t>]`, or `--date YYYY-MM-DD`. Times are local to the account's time zone, which the home view shows, and take the form `YYYY-MM-DD` or `YYYY-MM-DDTHH:mm`. If Ituran omits the account time zone or the CLI cannot recognize its name, the command reports `ituran_error` before reading the window. Ituran answers only up to the present, so a window ends at most 2 minutes ago: an end given with `--to` or `--date` that is later is cut there, and the output's `clamped` line names the end asked for. Whole-day windows end today instead. **Lists** take `--limit`, `--page`, `--fields` and `--full`. `places --limit` accepts 1 to 500, including name searches; use `--page` to continue.
 
+When given plates, `trips` checks account membership. If all are missing it exits with `not_found`. Mixed requests list the missing plates under `not_found` and return trips or totals for the others.
+
 ```console
 $ ituran-axi where --limit 3
 summary: 13 vehicles · 9 parking · 4 driving · 1 last seen over 24h ago

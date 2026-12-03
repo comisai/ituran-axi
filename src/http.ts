@@ -72,8 +72,8 @@ export interface Read {
   query?: Query;
   body?: unknown;
   ctx?: ClassifyContext;
-  /** A 404 means "none" on this route: return null instead of an error. */
-  emptyOn404?: boolean;
+  /** Return null for a list's empty 404, optionally matching its Ituran code. */
+  emptyOn404?: boolean | string;
 }
 
 export interface Session {
@@ -375,11 +375,14 @@ export class Client {
         `Ituran answered with a redirect (${answer.status}), which ituran-axi does not follow.`,
       );
     }
-    if (answer.status === 404 && read.emptyOn404) {
-      const codes = ituranCodes(answer.json);
-      if (!(read.ctx?.trips && codes.includes('404.1'))) return null;
-    }
     const error = classify(answer, read.ctx);
+    if (
+      error?.code === 'not_found' &&
+      read.emptyOn404 &&
+      (read.emptyOn404 === true ||
+        ituranCodes(answer.json).includes(read.emptyOn404))
+    )
+      return null;
     if (error) throw error;
     return answer.json;
   }

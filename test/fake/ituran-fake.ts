@@ -694,6 +694,15 @@ export async function startFake(options: FakeOptions = {}) {
           }
         }
         const plates = q.getAll('license_plates');
+        if (
+          plates.some(
+            (plate) => !VEHICLES.some((v) => v.license_plate === plate),
+          )
+        )
+          return send(404, {
+            error_code: '404',
+            error_description: 'Trips not found',
+          });
         if (plates.includes(NOT_TRACKED))
           return send(404, {
             error_code: '404.1',

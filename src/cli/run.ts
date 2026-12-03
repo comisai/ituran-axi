@@ -191,7 +191,7 @@ export const COMMANDS: readonly Spec[] = [
         type: 'string',
         value: 'plate',
         summary:
-          'One row per vehicle over the window: trips, km, km a day, top speed, driving time and days driven',
+          'Per account vehicle: trips, km, km a day, top speed, driving time and days driven. Missing plates are listed separately.',
       },
       fields: {
         ...FIELDS,

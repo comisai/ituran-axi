@@ -145,6 +145,44 @@ describe('ituran-axi against the fake', () => {
     await fails(1, 'not_found', 'trip', '1');
   });
 
+  it('distinguishes an absent plate from a vehicle with no trips', async () => {
+    const unknown = 'GHOST42';
+    const date = ['--date', '2026-11-07'];
+    for (const flags of [[], ['--by', 'plate']]) {
+      const error = await fails(
+        1,
+        'not_found',
+        'trips',
+        unknown,
+        ...date,
+        ...flags,
+      );
+      assert.match(String(doc(error).message), /GHOST42 is not in the account/);
+      assert.equal(doc(error).plate, unknown);
+    }
+    const idle = await ok('trips', '23456789', ...date, '--by', 'plate');
+    assert.match(summary(idle), /1 vehicle · 0 trips · 0 km/);
+  });
+
+  it('keeps known trip totals and identifies missing plates in a mixed request', async () => {
+    const out = await ok(
+      'trips',
+      '12-345-678',
+      'GHOST42',
+      '--by',
+      'plate',
+      '--date',
+      '2026-11-07',
+    );
+    assert.match(summary(out), /1 vehicle · 12 trips · 149\.5 km/);
+    assert.match(String(doc(out).not_found), /GHOST42 is not in the account/);
+    const rows = doc(out).vehicles as Array<{ plate: string }>;
+    assert.deepEqual(
+      rows.map((row) => row.plate),
+      ['12345678'],
+    );
+  });
+
   it('reads a month of trips a week at a time, newest first', async () => {
     const window = ['--from', '2026-10-08', '--to', '2026-11-07'];
     const before = fake.state.requests.length;

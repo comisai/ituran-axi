@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Report a missing or unsupported account time zone before reading local times or trip windows. Refresh cached UTC guesses from earlier versions.
+- Check explicit trip plates against the account. Report missing plates by name and keep the mileage for account vehicles in mixed requests and exports.
 
 ## 0.3.0 — 2026-12-02
 
