@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Report a missing or unsupported account time zone before reading local times or trip windows. Refresh cached UTC guesses from earlier versions.
+
 ## 0.3.0 — 2026-12-02
 
 - Export trips, per-vehicle trip totals, BI and operational reports, and fleet lists to UTF-8 CSV or JSON Lines with `--out`. Read each weekly trip window once, keep stdout compact, and label saved results from interrupted reads.

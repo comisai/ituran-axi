@@ -81,7 +81,11 @@ const WINDOW: Record<string, FlagSpec> = {
     value: '<time>',
     summary: 'Until this time; default now, and at most now',
   },
-  date: { type: 'string', value: '<YYYY-MM-DD>', summary: 'One local day' },
+  date: {
+    type: 'string',
+    value: '<YYYY-MM-DD>',
+    summary: 'One local day in the account’s time zone (must be recognized)',
+  },
 };
 
 const WRITE_FLAGS: Record<string, FlagSpec> = {

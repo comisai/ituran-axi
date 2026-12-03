@@ -75,6 +75,8 @@ export async function loadAccount(
   if (
     !fresh &&
     cached &&
+    // Older versions saved UTC for every unrecognized or missing zone name.
+    (cached.zone !== 'UTC' || cached.zoneName === 'UTC') &&
     now.getTime() - Date.parse(cached.fetchedAt) < MAX_AGE_MS &&
     now.getTime() >= Date.parse(cached.fetchedAt)
   ) {

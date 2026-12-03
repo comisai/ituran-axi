@@ -25,6 +25,7 @@ type Row = Record<string, unknown>;
 export interface FakeOptions {
   user?: string;
   password?: string;
+  zoneName?: string;
   /** Answer every grant with 474, as the access protection does. */
   blocked?: boolean;
   /** Answer the password grant with no token, as for a two-step account. */
@@ -624,7 +625,7 @@ export async function startFake(options: FakeOptions = {}) {
           is_international: false,
           permissions: ['CanRunReports', 'IBI_daily', 'Profile Method : X'],
           localization: {
-            timezone_name: 'Israel Standard Time',
+            timezone_name: options.zoneName ?? 'Israel Standard Time',
             geo_unit_type: 'Metric',
             culture: 'en-US',
             datetime_format: 'dd/MM/yyyy',

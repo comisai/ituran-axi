@@ -2,7 +2,7 @@
 // zone, with no offset. users/me names that zone with a Windows id. Windows
 // are built here in the account's zone and in the form each route takes.
 
-import { usage } from './errors.ts';
+import { AxiError, usage } from './errors.ts';
 
 const WINDOWS_ZONES: Record<string, string> = {
   'Israel Standard Time': 'Asia/Jerusalem',
@@ -29,15 +29,25 @@ const WINDOWS_ZONES: Record<string, string> = {
   'Mid-Atlantic Standard Time': 'Etc/GMT+2',
 };
 
-/** An IANA zone for a Windows or IANA name, or UTC when it is unknown. */
+/** Resolve the account zone used for local times and trip windows. */
 export function zoneOf(name: string | undefined): string {
-  if (!name) return 'UTC';
-  const candidate = WINDOWS_ZONES[name] ?? name;
+  if (!name) {
+    throw new AxiError(
+      'ituran_error',
+      'Ituran did not provide the account time zone.',
+    );
+  }
+  const candidate = Object.hasOwn(WINDOWS_ZONES, name)
+    ? (WINDOWS_ZONES[name] ?? name)
+    : name;
   try {
     new Intl.DateTimeFormat('en-CA', { timeZone: candidate });
     return candidate;
   } catch {
-    return 'UTC';
+    throw new AxiError(
+      'ituran_error',
+      `Unsupported Ituran account time zone: ${name}.`,
+    );
   }
 }
 
