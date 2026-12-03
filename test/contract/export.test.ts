@@ -75,6 +75,28 @@ it('exports a month of trips with one traversal of each weekly window', async (t
   }
 });
 
+it('identifies missing plates in exports without publishing zero-mileage rows', async (t) => {
+  const fake = await startFake();
+  t.after(() => fake.close());
+  const env = fakeEnv(fake.url);
+  const dir = tempDir();
+  t.after(() => rm(dir, { recursive: true }));
+  const path = join(dir, 'vehicles.jsonl');
+  const flags = ['--by', 'plate', '--date', '2026-11-07', '--out', path];
+  const absent = await runBinary(['trips', 'GHOST42', ...flags], env);
+  assert.equal(absent.code, 1, absent.stdout);
+  assert.equal((decode(absent.stdout) as Doc).code, 'not_found');
+  assert.deepEqual(await readdir(dir), []);
+  const d = summary(
+    await runBinary(['trips', '12345678', 'GHOST42', ...flags], env),
+  );
+  assert.match(String(d.not_found), /GHOST42 is not in the account/);
+  assert.deepEqual(
+    (await jsonLines(path)).map((r) => [r.plate, r.km]),
+    [['12345678', 149.5]],
+  );
+});
+
 it('writes complete vehicle tallies including inactive vehicles, with numeric driving time', async (t) => {
   const fake = await startFake({ tripsPerWindow: 2001 });
   t.after(() => fake.close());

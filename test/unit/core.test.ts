@@ -51,10 +51,18 @@ describe('time', () => {
     assert.equal(ageSeconds('2026-03-27T02:30:00', NOW, ZONE), null);
     assert.equal(ageSeconds('2026-11-08T15:30:00', NOW, 'Asia/Kolkata'), 0);
   });
-  it('maps Windows zone names and falls back to UTC', () => {
+  it('maps supported zones and refuses an unknown or missing account time zone', () => {
     assert.equal(zoneOf('Israel Standard Time'), 'Asia/Jerusalem');
     assert.equal(zoneOf('Europe/Paris'), 'Europe/Paris');
-    assert.equal(zoneOf('No Such Standard Time'), 'UTC');
+    assert.equal(zoneOf('UTC'), 'UTC');
+    assert.throws(() => zoneOf('No Such Standard Time'), {
+      code: 'ituran_error',
+      message: /time zone.*No Such Standard Time/i,
+    });
+    assert.throws(() => zoneOf(undefined), {
+      code: 'ituran_error',
+      message: /time zone/i,
+    });
   });
 
   it('builds windows in local time, ending two minutes ago', () => {

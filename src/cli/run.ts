@@ -81,7 +81,11 @@ const WINDOW: Record<string, FlagSpec> = {
     value: '<time>',
     summary: 'Until this time; default now, and at most now',
   },
-  date: { type: 'string', value: '<YYYY-MM-DD>', summary: 'One local day' },
+  date: {
+    type: 'string',
+    value: '<YYYY-MM-DD>',
+    summary: 'One local day in the account’s time zone (must be recognized)',
+  },
 };
 
 const WRITE_FLAGS: Record<string, FlagSpec> = {
@@ -187,7 +191,7 @@ export const COMMANDS: readonly Spec[] = [
         type: 'string',
         value: 'plate',
         summary:
-          'One row per vehicle over the window: trips, km, km a day, top speed, driving time and days driven',
+          'Per account vehicle: trips, km, km a day, top speed, driving time and days driven. Missing plates are listed separately.',
       },
       fields: {
         ...FIELDS,

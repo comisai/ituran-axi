@@ -11,6 +11,8 @@ Run commands in sequence. Commands for the same host user take a process lock, w
 
 ## Analyze a month of trips in DuckDB
 
+Trip windows need a recognized account time zone. If the CLI reports a missing or unsupported zone, check the account’s time zone in Ituran.
+
 Export once, check that stdout says `complete: true`, then query the file as often as needed. For a calendar month, give its first and last dates with `--from` and `--to`.
 
 ```sh
@@ -25,7 +27,7 @@ GROUP BY plate
 ORDER BY km DESC;
 ```
 
-Run the SQL in DuckDB. If you only need a vehicle-level summary, export `ituran-axi trips --since 30d --by plate --out by-plate.csv`. That includes vehicles with zero trips. For JSON Lines, use `.jsonl` and DuckDB's `read_ndjson_auto`. An empty export has a header in CSV and zero lines in JSON Lines.
+Run the SQL in DuckDB. If you only need a vehicle-level summary, export `ituran-axi trips --since 30d --by plate --out by-plate.csv`. That includes account vehicles with zero trips. When you request specific plates, check the summary for `not_found`. A mixed request includes rows for the plates found. If every requested plate is missing, the command exits with code 1 before exporting. For JSON Lines, use `.jsonl` and DuckDB's `read_ndjson_auto`. An empty export has a header in CSV and zero lines in JSON Lines.
 
 The export is limited to 128 MiB. Use a new path or `--force` when replacing an export. Check `complete` before using the rows for totals. On an incomplete file, `rows` and `left_out` describe only what was fetched, and `partial` explains why the read stopped. Snapshot lists have no time window. Apply an `ORDER BY` in SQL when order matters.
 

@@ -196,7 +196,7 @@ async function searchGroups(ctx: Ctx, vehicles: Row[]): Promise<Row[]> {
   }));
 }
 
-function searchPage(
+export function searchPage(
   ctx: Ctx,
   body: Row,
   realtime: readonly string[] = [],
@@ -214,7 +214,7 @@ function searchPage(
         ...(realtime.length ? { realtime_fields: realtime } : {}),
       },
       ctx: { what: 'matching vehicles' },
-      emptyOn404: true,
+      emptyOn404: '404.3',
     });
     const rows = rowsOf(json, 'vehicles');
     return {

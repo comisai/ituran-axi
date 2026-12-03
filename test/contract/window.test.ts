@@ -2,8 +2,12 @@
 // window, the rows and the totals must agree (live round seven, R7-04).
 
 import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { decode } from '@toon-format/toon';
+import { cacheDir } from '../../src/account.ts';
+import { connected } from '../../src/config.ts';
 import { DRIVING, startFake } from '../fake/ituran-fake.ts';
 import { fakeEnv, runBinary } from '../helpers.ts';
 
@@ -54,6 +58,32 @@ const second = (t: unknown) => String(t).slice(0, 19);
 const from = local(6 * 3_600_000).slice(0, 16);
 const tomorrow = local(-86_400_000).slice(0, 10);
 const future = ['--from', from, '--to', `${tomorrow}T23:59`];
+
+it('refuses a window in an unmapped zone, including a cached UTC guess', async (t) => {
+  const zoneName = 'Example Standard Time';
+  const f = await startFake({ zoneName });
+  t.after(() => f.close());
+  const settings = fakeEnv(f.url);
+  const read = () => runBinary(['trips', '--since', '1d'], settings);
+  const assertRefused = (result: Awaited<ReturnType<typeof read>>) => {
+    assert.equal(result.code, 1, result.stdout);
+    assert.match(result.stdout, /code: ituran_error/);
+    assert.match(result.stdout, /time zone.*Example Standard Time/i);
+    assert.ok(!f.state.requests.some((r) => r.path === '/api/v2/trips'));
+  };
+  assertRefused(await read());
+  const dir = cacheDir(connected(settings), settings);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, 'account.json'),
+    JSON.stringify({
+      zoneName,
+      zone: 'UTC',
+      fetchedAt: new Date().toISOString(),
+    }),
+  );
+  assertRefused(await read());
+});
 
 describe('a window that runs into the future', () => {
   it('lists only trips that end inside the printed window', async () => {

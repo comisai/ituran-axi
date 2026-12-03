@@ -41,6 +41,7 @@ import {
   joinedRows,
   listOutput,
   MAX_PAGE,
+  MIN_PAGE,
   open,
   plural,
   type Row,
@@ -50,7 +51,7 @@ import {
   totalOf,
   walkAll,
 } from './common.ts';
-import { listPage, WALK_PAGE } from './vehicles.ts';
+import { listPage, searchPage, WALK_PAGE } from './vehicles.ts';
 
 const obj = (v: unknown): Row =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Row) : {};
@@ -177,7 +178,7 @@ function tripPages(ctx: Ctx, plates: string[], span: Window): FetchPage {
         page_size,
       },
       ctx: { what: 'trips', trips: true, ...(one ? { plate: one } : {}) },
-      emptyOn404: true,
+      emptyOn404: '404',
     });
     return {
       rows: rowsOf(json, 'trips'),
@@ -186,11 +187,34 @@ function tripPages(ctx: Ctx, plates: string[], span: Window): FetchPage {
   };
 }
 
+// A trips 404 can mean an empty window even when the plate does not exist.
+async function resolveTripPlates(ctx: Ctx, requested: string[]) {
+  const found = new Set<string>();
+  for (let i = 0; i < requested.length; i += MAX_PAGE) {
+    const batch = requested.slice(i, i + MAX_PAGE);
+    const { rows } = await searchPage(ctx, { license_plates: batch })(
+      1,
+      Math.max(MIN_PAGE, batch.length),
+    );
+    for (const row of rows) {
+      if (typeof row.license_plate === 'string')
+        found.add(normalizePlate(row.license_plate));
+    }
+  }
+  const plates = requested.filter((p) => found.has(p));
+  const missing = requested.filter((p) => !found.has(p));
+  const message = `${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not in the account.`;
+  if (missing.length && !plates.length) {
+    throw new AxiError('not_found', message, { plate: missing.join(' ') });
+  }
+  return { plates, missing: missing.length ? { not_found: message } : {} };
+}
+
 export async function trips(input: CommandInput): Promise<string> {
   const ctx = open(input);
   const { values } = input;
   const output = exportOptions(values);
-  const plates = [...new Set(input.positionals.map(normalizePlate))];
+  const requested = [...new Set(input.positionals.map(normalizePlate))];
   const acc = await account(ctx);
   const w = windowOf(windowFlags(values), acc.zone, ctx.now, '24h');
   // joinedRows reads every week's count, even for --limit 1. Bound that
@@ -204,17 +228,18 @@ export async function trips(input: CommandInput): Promise<string> {
     );
   }
   const by = str(values.by);
-  if (by !== undefined) {
-    if (by !== 'plate')
-      throw usage('--by takes plate: one row per vehicle over the window.');
-    return tripsByPlate(input, ctx, acc, w, plates, output);
+  if (by !== undefined && by !== 'plate')
+    throw usage('--by takes plate: one row per vehicle over the window.');
+  const { plates, missing } = await resolveTripPlates(ctx, requested);
+  if (by === 'plate') {
+    return tripsByPlate(input, ctx, acc, w, plates, missing, output);
   }
   if (output) {
     return exportFile(output, TRIP_EXPORT_COLUMNS, async (write) => {
       const facts = await exportTrips(ctx, plates, w, (rows) =>
         write(rows.map(tripExportRow)),
       );
-      return { ...tripExportWindow(w, acc.zone), ...facts };
+      return { ...tripExportWindow(w, acc.zone), ...missing, ...facts };
     });
   }
   const limit = intFlag(values.limit, 'limit', 20, 1, MAX_PAGE);
@@ -279,6 +304,7 @@ export async function trips(input: CommandInput): Promise<string> {
       matched: MATCHED,
       ...clamped(w),
       zone: acc.zone,
+      ...missing,
       ...leftOut(strays),
       ...(recent || (whole && !rows.length) ? { note: LATE_NOTE } : {}),
     },
@@ -428,6 +454,7 @@ async function tripsByPlate(
   acc: Account,
   w: Window,
   plates: string[],
+  missing: { not_found?: string },
   output: ExportOptions | undefined,
 ): Promise<string> {
   const { values } = input;
@@ -512,6 +539,7 @@ async function tripsByPlate(
       await write(summedRows());
       return {
         ...tripExportWindow(w, acc.zone),
+        ...missing,
         ...facts,
         ...(fleetPartial ? { partial: `Vehicle roster: ${fleetPartial}` } : {}),
       };
@@ -572,6 +600,7 @@ async function tripsByPlate(
       matched: MATCHED,
       ...clamped(w),
       zone: acc.zone,
+      ...missing,
       ...leftOut(strays),
       ...(partial ? { partial: `trips ${partial}; the totals are low` } : {}),
       ...(recent ? { note: LATE_NOTE } : {}),
