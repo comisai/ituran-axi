@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 — 2026-12-04
 
 - Inside Comis, report the Gate's `gate_sign_in_failed` refusal as its own code, `gate_sign_in_failed`, with words that say reconnecting will not help, instead of a generic `refused`.
 
