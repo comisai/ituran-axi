@@ -459,6 +459,7 @@ Every error prints `message`, `code` and `usage` on stdout, plus fields that hel
 | `two_step_required` | The password grant answered without a token | Use a service account without two-step sign-in |
 | `access_blocked` | HTTP 474 | Ituran's access protection blocked this IP. Ask Ituran to review it. Do not retry. |
 | `reconnect_needed` | Gate 502 with `Comis-Refusal: reconnect_needed` | Ask the owner to reconnect Ituran |
+| `gate_sign_in_failed` | Gate 502 with `Comis-Refusal: gate_sign_in_failed` | Tell the owner the Gate's policy refuses the sign-in address; never ask for a reconnect |
 | `refused` | 403 with `Comis-Refusal` | The Gate's code and what it means |
 | `not_visible` | 403 `1020` | The plate is not in this account. Find it with `vehicles <text>`. |
 | `not_entitled` | 403 `1006`, or a 403 with an empty body | This account does not include this service, such as ITC temperatures or advanced alerts. Do not retry. |

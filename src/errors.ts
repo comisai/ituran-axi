@@ -10,6 +10,7 @@ export type ErrorCode =
   | 'two_step_required'
   | 'access_blocked'
   | 'reconnect_needed'
+  | 'gate_sign_in_failed'
   | 'refused'
   | 'held_for_approval'
   | 'write_incomplete'
@@ -129,6 +130,13 @@ export function classify(
     return new AxiError(
       'reconnect_needed',
       'Ituran refused the stored sign-in. Ask the owner to reconnect Ituran.',
+    );
+  }
+  if (refusal === 'gate_sign_in_failed') {
+    return new AxiError(
+      'gate_sign_in_failed',
+      "The Gate cannot sign in to Ituran: its own policy does not allow Ituran's sign-in address. Reconnecting will not help. Do not retry; tell the owner, who allows the address in the Gate's policy.",
+      { refusal },
     );
   }
   if (refusal === 'approval_pending') {

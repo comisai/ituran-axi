@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Inside Comis, report the Gate's `gate_sign_in_failed` refusal as its own code, `gate_sign_in_failed`, with words that say reconnecting will not help, instead of a generic `refused`.
+
 ## 0.3.1 — 2026-12-03
 
 - Commands that need the account time zone exit 1 with `code: ituran_error` if the zone is missing or unsupported. The CLI refreshes cached UTC guesses from older versions.
