@@ -340,6 +340,16 @@ describe('errors', () => {
     );
     assert.equal(waiting?.code, 'refused');
     assert.match(String(waiting?.message), /signing in to Ituran/);
+    // The Gate's own policy refuses Ituran's sign-in address: reconnecting
+    // sends the same sign-in to the same address, so it is never the remedy.
+    const blocked = classify(
+      answer(502, undefined, { 'comis-refusal': 'gate_sign_in_failed' }),
+    );
+    assert.equal(blocked?.code, 'gate_sign_in_failed');
+    assert.match(String(blocked?.message), /cannot sign in to Ituran/);
+    assert.match(String(blocked?.message), /Reconnecting will not help/);
+    assert.doesNotMatch(String(blocked?.message), /Ask the owner to reconnect/);
+    assert.equal(blocked?.fields.refusal, 'gate_sign_in_failed');
     assert.equal(code(474), 'access_blocked');
     assert.equal(code(401, { error_code: '401' }), 'auth_failed');
     assert.equal(

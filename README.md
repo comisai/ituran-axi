@@ -194,6 +194,7 @@ Reads use `COMIS_DEADLINE` (a positive whole number of epoch milliseconds) as th
 | `write_incomplete` | Ituran did not complete the write; inspect the account and the failed-vehicle count before making another change |
 | `held_for_approval` | The write waits for the owner; run the printed `comis action wait` command and do not retry |
 | `reconnect_needed`, `refused` | Inside Comis: the owner must reconnect, or the Gate refused |
+| `gate_sign_in_failed` | Inside Comis: the Gate's own policy refuses Ituran's sign-in address; reconnecting will not help, so tell the owner and do not retry |
 | `output_too_large` | Even `--full` would exceed 256 KB; narrow the query |
 | `internal_error` | A bug in ituran-axi; please [report it](https://github.com/comisai/ituran-axi/issues) |
 
