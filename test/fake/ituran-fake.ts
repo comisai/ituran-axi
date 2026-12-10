@@ -54,6 +54,10 @@ export interface FakeOptions {
   tripsPerWindow?: number;
   /** Fail the second trip page to exercise an interrupted export. */
   tripPageStop?: 'deadline' | 'rate_limit';
+  /** Refuse every trip read of this plate for pressure (HTTP 481). */
+  tripPlateStop?: string;
+  /** Send the first page of a trip list again in place of the second. */
+  tripPageRepeats?: boolean;
   /** Transport faults, without contacting Ituran. */
   stall?: 'headers' | 'body' | 'stream';
   /**
@@ -693,7 +697,9 @@ export async function startFake(options: FakeOptions = {}) {
             return send(481, { error_code: '481' });
           }
         }
-        const plates = q.getAll('license_plates');
+        // Production matches only the first license_plates value and ignores
+        // the rest without a word (seen 2026-12-09).
+        const plates = q.getAll('license_plates').slice(0, 1);
         if (
           plates.some(
             (plate) => !VEHICLES.some((v) => v.license_plate === plate),
@@ -708,6 +714,12 @@ export async function startFake(options: FakeOptions = {}) {
             error_code: '404.1',
             error_description: 'Plate does NOT exist or not tracked',
           });
+        if (options.tripPlateStop && plates[0] === options.tripPlateStop) {
+          res.setHeader('Retry-After', '0.01');
+          return send(481, { error_code: '481' });
+        }
+        if (options.tripPageRepeats && q.get('page_number') === '2')
+          q.set('page_number', '1');
         const from = q.get('from_date') ?? '';
         const to = q.get('to_date') ?? '';
         const days =

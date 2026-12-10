@@ -43,6 +43,7 @@ import {
   MAX_PAGE,
   MIN_PAGE,
   open,
+  type Page,
   plural,
   type Row,
   recordOutput,
@@ -163,27 +164,114 @@ const KNOWN = [
   'end_lon',
 ];
 
-/** One week's trips, page by page, for the plates given or the whole account. */
-function tripPages(ctx: Ctx, plates: string[], span: Window): FetchPage {
-  const one = plates.length === 1 ? plates[0] : undefined;
+/** One week's trips, page by page, for one plate or the whole account. */
+function tripPages(
+  ctx: Ctx,
+  plate: string | undefined,
+  span: Window,
+): FetchPage {
   return async (page_number, page_size) => {
     const json = await ctx.client.read({
       method: 'GET',
       path: api(ctx, '/trips'),
       query: {
-        ...(plates.length ? { license_plates: plates } : {}),
+        ...(plate ? { license_plates: plate } : {}),
         from_date: span.from,
         to_date: span.to,
         page_number,
         page_size,
       },
-      ctx: { what: 'trips', trips: true, ...(one ? { plate: one } : {}) },
+      ctx: { what: 'trips', trips: true, ...(plate ? { plate } : {}) },
       emptyOn404: '404',
     });
     return {
       rows: rowsOf(json, 'trips'),
       total: json === null ? 0 : totalOf(json),
     };
+  };
+}
+
+interface TripList {
+  /** The list's one vehicle; none when it covers the whole account. */
+  plate?: string;
+  fetchPage: FetchPage;
+}
+
+/**
+ * The lists that together hold the window's trips: a week at a time, newest
+ * first, and one vehicle at a time, since Ituran matches only the first
+ * license_plates value it is sent and ignores the others.
+ */
+function tripLists(ctx: Ctx, plates: string[], w: Window): TripList[] {
+  const spans = splitWindow(w, TRIP_SPAN_DAYS);
+  if (!plates.length)
+    return spans.map((span) => ({
+      fetchPage: tripPages(ctx, undefined, span),
+    }));
+  return plates.flatMap((plate) =>
+    spans.map((span) => ({ plate, fetchPage: tripPages(ctx, plate, span) })),
+  );
+}
+
+/**
+ * Why one list's rows are not all of it. A page that repeats earlier rows has
+ * left others out, though the number of rows adds up to Ituran's count.
+ */
+function shortfall(
+  ids: Iterable<unknown>,
+  total: number | null,
+): string | undefined {
+  const known = new Set<unknown>();
+  let distinct = 0;
+  for (const id of ids) {
+    if (id != null && known.has(id)) continue;
+    known.add(id);
+    distinct++;
+  }
+  return total !== null && distinct < total
+    ? `Ituran listed ${total} trips but sent only ${distinct} different ones.`
+    : undefined;
+}
+
+/** Every trip of the lists, each once, and why that is not all when it is not. */
+async function everyTrip(
+  lists: TripList[],
+): Promise<{ rows: Row[]; partial?: string }> {
+  const walks = await Promise.all(
+    lists.map((list) => everyRow(list.fetchPage, MAX_PAGE, BY_CAP)),
+  );
+  // A trip on a week's or a page's edge can come twice; it counts once.
+  const seen = new Set<unknown>();
+  const rows = walks
+    .flatMap((walk) => walk.rows)
+    .filter((t) => {
+      if (t.trip_id == null) return true;
+      if (seen.has(t.trip_id)) return false;
+      seen.add(t.trip_id);
+      return true;
+    });
+  const partial = walks
+    .map(
+      (walk) =>
+        walk.partial ??
+        shortfall(
+          walk.rows.map((t) => t.trip_id),
+          walk.total,
+        ),
+    )
+    .find(Boolean);
+  return { rows, ...(partial ? { partial } : {}) };
+}
+
+/** A page of several vehicles' trips, read whole and put newest first. */
+async function mergedTrips(lists: TripList[], page: number, limit: number) {
+  const { rows, partial } = await everyTrip(lists);
+  const at = (t: Row) => str(endOf(t)) ?? '';
+  rows.sort((a, b) => (at(a) < at(b) ? 1 : at(a) > at(b) ? -1 : 0));
+  return {
+    rows: rows.slice((page - 1) * limit, page * limit),
+    total: rows.length,
+    partial,
   };
 }
 
@@ -253,10 +341,15 @@ export async function trips(input: CommandInput): Promise<string> {
     KNOWN,
   );
   // Long windows are read a week at a time, newest first, as one list.
-  const lists = splitWindow(w, TRIP_SPAN_DAYS).map((span) =>
-    tripPages(ctx, plates, span),
-  );
-  const got = await joinedRows(lists, page, limit);
+  const lists = tripLists(ctx, plates, w);
+  const got: Page & { partial?: string | undefined } =
+    plates.length > 1
+      ? await mergedTrips(lists, page, limit)
+      : await joinedRows(
+          lists.map((list) => list.fetchPage),
+          page,
+          limit,
+        );
   const strays = got.rows.filter((t) => outside(endOf(t), w));
   const rows = got.rows.filter((t) => !outside(endOf(t), w)).map(tripRow);
   const whose = plates.length ? `for ${plates.join(' ')}` : 'for all vehicles';
@@ -306,6 +399,7 @@ export async function trips(input: CommandInput): Promise<string> {
       zone: acc.zone,
       ...missing,
       ...leftOut(strays),
+      ...(got.partial ? { partial: got.partial } : {}),
       ...(recent || (whole && !rows.length) ? { note: LATE_NOTE } : {}),
     },
     rows,
@@ -374,11 +468,19 @@ async function exportTrips(
 ) {
   const seen = new Set<unknown>();
   let leftOut = 0;
-  for (const span of splitWindow(w, TRIP_SPAN_DAYS)) {
-    const partial = await exportPages(
-      tripPages(ctx, plates, span),
+  let short: string | undefined;
+  for (const { plate, fetchPage } of tripLists(ctx, plates, w)) {
+    const ids: unknown[] = [];
+    let total: number | null = null;
+    const stopped = await exportPages(
+      async (page, size) => {
+        const got = await fetchPage(page, size);
+        total ??= got.total;
+        return got;
+      },
       MAX_PAGE,
       async (rows) => {
+        for (const t of rows) ids.push(t.trip_id);
         const hits = rows.filter((t) => {
           if (t.trip_id != null) {
             if (seen.has(t.trip_id)) return false;
@@ -391,9 +493,19 @@ async function exportTrips(
         await consume(hits);
       },
     );
-    if (partial) return { left_out: leftOut, partial };
+    if (stopped) {
+      const unread = plate ? plates.slice(plates.indexOf(plate)) : [];
+      return {
+        left_out: leftOut,
+        partial:
+          plates.length > 1
+            ? `${stopped} Not read in full: ${unread.join(', ')}.`
+            : stopped,
+      };
+    }
+    short ??= shortfall(ids, total);
   }
-  return { left_out: leftOut };
+  return { left_out: leftOut, ...(short ? { partial: short } : {}) };
 }
 
 const kmOf = (rows: Row[]) =>
@@ -545,12 +657,8 @@ async function tripsByPlate(
       };
     });
   }
-  const [walks, fleet] = await Promise.all([
-    Promise.all(
-      splitWindow(w, TRIP_SPAN_DAYS).map((span) =>
-        everyRow(tripPages(ctx, plates, span), MAX_PAGE, BY_CAP),
-      ),
-    ),
+  const [{ rows: found, partial }, fleet] = await Promise.all([
+    everyTrip(tripLists(ctx, plates, w)),
     plates.length
       ? Promise.resolve(plates)
       : walkAll(listPage(ctx), WALK_PAGE).then((all) =>
@@ -560,24 +668,15 @@ async function tripsByPlate(
         ),
   ]);
   fleet.forEach(includePlate);
-  // A trip on a week's or a page's edge can come twice; it counts once.
-  const seen = new Set<unknown>();
   const strays: Row[] = [];
-  for (const walk of walks) {
-    for (const t of walk.rows) {
-      const plate = str(t.license_plate);
-      if (!plate) continue;
-      if (t.trip_id != null) {
-        if (seen.has(t.trip_id)) continue;
-        seen.add(t.trip_id);
-      }
-      if (outside(endOf(t), w)) strays.push(t);
-      else addTrip(t, plate);
-    }
+  for (const t of found) {
+    const plate = str(t.license_plate);
+    if (!plate) continue;
+    if (outside(endOf(t), w)) strays.push(t);
+    else addTrip(t, plate);
   }
   const all = summedRows();
   const rows = all.slice((page - 1) * limit, page * limit);
-  const partial = walks.map((walk) => walk.partial).find(Boolean);
   const totalKm = round1(all.reduce((s, r) => s + (r.km as number), 0));
   const summary = `${rows.length ? countLine(rows.length, all.length, 'vehicle') : '0 vehicles'} · ${tripCount} trips · ${totalKm} km over ${round1(days)} days`;
   const shownTo = (page - 1) * limit + rows.length;
@@ -602,7 +701,9 @@ async function tripsByPlate(
       zone: acc.zone,
       ...missing,
       ...leftOut(strays),
-      ...(partial ? { partial: `trips ${partial}; the totals are low` } : {}),
+      ...(partial
+        ? { partial: `${partial.replace(/\.$/, '')}; the totals are low` }
+        : {}),
       ...(recent ? { note: LATE_NOTE } : {}),
     },
     rows,
