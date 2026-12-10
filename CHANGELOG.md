@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.3 — 2026-12-10
+
+- `trips` with several plates reads every plate. Ituran matches only the first plate of a request, so the list, `--by plate` and `--out` held the first vehicle's trips alone, and the export still said `complete: true`.
+- An export says `complete: false`, with the reason in `partial`, when a plate was not read in full or when Ituran's pages repeat trips in place of others. The list and `--by plate` print `partial` for repeated trips too.
+- One day gives the same trips however it is written (`--date`, dates, `T00:00` to `T23:59`, `T23:59:59` or the next midnight) and whether it is read the next day or later. `trips` reads a past window up to the next midnight and keeps the trips that really end in it. Before, a trip over midnight showed as cut at 23:59:59 until Ituran settled the day. `left_out` counts the trips that touch the window but end outside it.
+- `--to <day>T23:59` takes in the last minute of the day, in every command with a window.
+
 ## 0.3.2 — 2026-12-04
 
 - Inside Comis, report the Gate's `gate_sign_in_failed` refusal as its own code, `gate_sign_in_failed`, with words that say reconnecting will not help, instead of a generic `refused`.

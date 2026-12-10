@@ -209,7 +209,7 @@ describe('ituran-axi against the fake', () => {
         (Date.parse(`${q.get('to_date')}Z`) -
           Date.parse(`${q.get('from_date')}Z`)) /
         86_400_000;
-      assert.ok(days < 7, `${q.get('from_date')} to ${q.get('to_date')}`);
+      assert.ok(days <= 7, `${q.get('from_date')} to ${q.get('to_date')}`);
     }
     const next = await ok('trips', ...window, '--page', '2');
     assert.match(summary(next), /^16 of up to 36 trips for all vehicles$/);

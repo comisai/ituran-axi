@@ -13,7 +13,7 @@ Run commands in sequence. Commands for the same host user take a process lock, w
 
 Trip windows need a recognized account time zone. If the CLI reports a missing or unsupported zone, check the account’s time zone in Ituran.
 
-Export once, check that stdout says `complete: true`, then query the file as often as needed. For a calendar month, give its first and last dates with `--from` and `--to`.
+Export once, check that stdout says `complete: true`, then query the file as often as needed. For a calendar month, give its first and last dates with `--from` and `--to`. For one day, `--date` and `--from`/`--to` give the same trips; a trip over midnight counts on the day it ends.
 
 ```sh
 ituran-axi trips --since 30d --out trips.csv

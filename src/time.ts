@@ -123,6 +123,12 @@ export interface Window {
 /** Ituran refuses windows that end in the future; this keeps a safe margin. */
 const NOW_MARGIN_MIN = 2;
 
+/** The latest local time Ituran answers up to. */
+function latestTime(now: Date, zone: string): string {
+  const at = naiveMs(localTime(now, zone)) as number;
+  return naiveFromMs(at - NOW_MARGIN_MIN * 60_000);
+}
+
 /** Yesterday's date in `zone`: the last whole day a daily grade covers. */
 export function yesterday(now: Date, zone: string): string {
   const today = localTime(now, zone).slice(0, 10);
@@ -136,7 +142,10 @@ function readTime(text: string, flag: string, end: boolean): string {
   }
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(text)) {
     if (naiveMs(text) === null) throw usage(`--${flag} is not a time.`);
-    return text.length === 16 ? `${text}:00` : text;
+    // 23:59 is how a day's end is written, so it takes in the last minute.
+    if (text.length === 16)
+      return `${text}:${end && text.endsWith('T23:59') ? '59' : '00'}`;
+    return text;
   }
   throw usage(
     `--${flag} takes YYYY-MM-DD or YYYY-MM-DDTHH:mm, local to the account.`,
@@ -160,7 +169,7 @@ export function windowOf(
   if (flags.to && !flags.from) throw usage('--to needs --from.');
   const nowLocal = localTime(now, zone);
   const nowMs = naiveMs(nowLocal) as number;
-  const latest = naiveFromMs(nowMs - NOW_MARGIN_MIN * 60_000);
+  const latest = latestTime(now, zone);
   let from: string;
   let to: string;
   if (flags.date) {
@@ -238,6 +247,41 @@ export function splitWindow(w: Window, days: number): Window[] {
   }
   if (end >= start) out.push({ from: w.from, to: naiveFromMs(end) });
   return out;
+}
+
+/**
+ * The spans to ask Ituran for so that every trip that ends in `w` comes with
+ * its real end: at most `days` days each, newest first.
+ *
+ * Ituran's answer for a window that stops at a day's end is not the day's
+ * trips. Until it settles the day, a trip that runs on is cut at 23:59:59; a
+ * day later a vehicle can be missing. A window that reaches the next midnight
+ * has neither fault, so the newest span goes on to there, or to now. Ituran
+ * takes a midnight end as that whole day: the caller drops what lies past `w`.
+ */
+export function tripSpans(
+  w: Window,
+  now: Date,
+  zone: string,
+  days: number,
+): Window[] {
+  const DAY = 86_400_000;
+  const end = naiveMs(w.to) as number;
+  const latest = naiveMs(latestTime(now, zone)) as number;
+  const to = Math.min(Math.ceil(end / DAY) * DAY, latest);
+  if (to < end || end === latest) return splitWindow(w, days);
+  // Whole days, so that the extra day stays within what Ituran answers.
+  const first = Math.max(
+    Math.ceil(end / DAY) * DAY - days * DAY,
+    naiveMs(w.from) as number,
+  );
+  const newest = { from: naiveFromMs(first), to: naiveFromMs(to) };
+  return first > (naiveMs(w.from) as number)
+    ? [
+        newest,
+        ...splitWindow({ from: w.from, to: naiveFromMs(first - 1000) }, days),
+      ]
+    : [newest];
 }
 
 /**
