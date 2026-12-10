@@ -186,6 +186,12 @@ export const COMMANDS: readonly Spec[] = [
     args: [{ name: '<plate>', required: false, variadic: true }],
     flags: {
       ...WINDOW,
+      date: {
+        type: 'string',
+        value: '<YYYY-MM-DD>',
+        summary:
+          'One local day, 00:00:00 to 23:59:59: the same trips as --from <day> --to <day>. A trip over midnight counts whole on the day it ends.',
+      },
       ...EXPORT_FLAGS,
       by: {
         type: 'string',

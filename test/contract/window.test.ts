@@ -94,7 +94,7 @@ describe('a window that runs into the future', () => {
     assert.match(String(d.matched), /end time/);
     assert.match(
       String(d.clamped),
-      new RegExp(`${tomorrow}T23:59:00.*future.*${end}`),
+      new RegExp(`${tomorrow}T23:59:59.*future.*${end}`),
     );
     const rows = d.trips as Doc[];
     for (const r of rows) {

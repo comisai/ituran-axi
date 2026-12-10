@@ -15,6 +15,7 @@ import {
   localTime,
   outside,
   splitWindow,
+  tripSpans,
   windowOf,
   zoneOf,
 } from '../../src/time.ts';
@@ -185,6 +186,40 @@ describe('long windows', () => {
       { from: '2026-10-31T10:00:01', to: '2026-11-07T10:00:00' },
       { from: '2026-10-31T10:00:00', to: '2026-10-31T10:00:00' },
     ]);
+  });
+
+  it('reads a past window up to the next midnight, the same for every form', () => {
+    const now = new Date('2026-11-20T10:00:00Z');
+    const spans = (from: string, to: string) =>
+      tripSpans({ from, to }, now, ZONE, 7);
+    const day = [{ from: '2026-11-07T00:00:00', to: '2026-11-08T00:00:00' }];
+    for (const to of [
+      '2026-11-07T23:59:59',
+      '2026-11-08T00:00:00',
+      '2026-11-07T15:00:00',
+    ])
+      assert.deepEqual(spans('2026-11-07T00:00:00', to), day);
+    assert.deepEqual(spans('2026-11-01T00:00:00', '2026-11-07T23:59:59'), [
+      { from: '2026-11-01T00:00:00', to: '2026-11-08T00:00:00' },
+    ]);
+    // The weeks meet without a gap, also when the window ends in mid-day.
+    assert.deepEqual(spans('2026-10-20T15:00:00', '2026-11-07T15:00:00'), [
+      { from: '2026-11-01T00:00:00', to: '2026-11-08T00:00:00' },
+      { from: '2026-10-25T00:00:00', to: '2026-10-31T23:59:59' },
+      { from: '2026-10-20T15:00:00', to: '2026-10-24T23:59:59' },
+    ]);
+  });
+
+  it('reads no further than now', () => {
+    // 12:00 in the account's zone; Ituran answers up to 11:58.
+    const now = new Date('2026-11-20T10:00:00Z');
+    const from = '2026-11-20T00:00:00';
+    const latest = { from, to: '2026-11-20T11:58:00' };
+    assert.deepEqual(tripSpans(latest, now, ZONE, 7), [latest]);
+    assert.deepEqual(
+      tripSpans({ from, to: '2026-11-20T09:00:00' }, now, ZONE, 7),
+      [latest],
+    );
   });
 
   it('reads several lists as one, fetching only the pages it needs', async () => {

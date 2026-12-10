@@ -54,6 +54,21 @@ export interface FakeOptions {
   tripsPerWindow?: number;
   /** Fail the second trip page to exercise an interrupted export. */
   tripPageStop?: 'deadline' | 'rate_limit';
+  /** Refuse every trip read of this plate for pressure (HTTP 481). */
+  tripPlateStop?: string;
+  /** Send the first page of a trip list again in place of the second. */
+  tripPageRepeats?: boolean;
+  /**
+   * NIGHT drives over midnight on 6 November (MIDNIGHT_TRIP) and LATE has one
+   * trip at noon that day. How a window that stops on 6 November answers
+   * depends on when it is read, as production did on 2026-12-09 and 10:
+   * - provisional, the day after: the trip over midnight is cut at 23:59:59,
+   *   with part of its distance and another id;
+   * - settled, a day later: that trip is not listed, as it ends on the 7th, and
+   *   neither are LATE's trips.
+   * A window that reaches 7 November lists all of them as they really were.
+   */
+  midnight?: 'provisional' | 'settled';
   /** Transport faults, without contacting Ituran. */
   stall?: 'headers' | 'body' | 'stream';
   /**
@@ -323,6 +338,24 @@ function strayFleetTrips(): Row[] {
     return t;
   });
   return [...under, ...done];
+}
+
+export const NIGHT = PLATES[8] as string;
+export const LATE = PLATES[9] as string;
+export const MIDNIGHT_TRIP = 9402;
+
+function midnightTrips(state: 'provisional' | 'settled', to: string): Row[] {
+  const day = trip(9400, NIGHT, '2026-11-06', 9);
+  const noon = trip(9401, LATE, '2026-11-06', 12);
+  const over = trip(MIDNIGHT_TRIP, NIGHT, '2026-11-06', 23);
+  (over.end_location as Row).timestamp = '2026-11-07T01:20:00';
+  over.distance = 120;
+  if (to >= '2026-11-07') return [over, noon, day];
+  if (state === 'settled') return [day];
+  const cut = trip(9499, NIGHT, '2026-11-06', 23);
+  (cut.end_location as Row).timestamp = '2026-11-06T23:59:59.000';
+  cut.distance = 86;
+  return [cut, noon, day];
 }
 
 /** Account-wide trips over more than this many days fail, as production's do. */
@@ -693,7 +726,9 @@ export async function startFake(options: FakeOptions = {}) {
             return send(481, { error_code: '481' });
           }
         }
-        const plates = q.getAll('license_plates');
+        // Production matches only the first license_plates value and ignores
+        // the rest without a word (seen 2026-12-09).
+        const plates = q.getAll('license_plates').slice(0, 1);
         if (
           plates.some(
             (plate) => !VEHICLES.some((v) => v.license_plate === plate),
@@ -708,8 +743,15 @@ export async function startFake(options: FakeOptions = {}) {
             error_code: '404.1',
             error_description: 'Plate does NOT exist or not tracked',
           });
+        if (options.tripPlateStop && plates[0] === options.tripPlateStop) {
+          res.setHeader('Retry-After', '0.01');
+          return send(481, { error_code: '481' });
+        }
+        if (options.tripPageRepeats && q.get('page_number') === '2')
+          q.set('page_number', '1');
         const from = q.get('from_date') ?? '';
-        const to = q.get('to_date') ?? '';
+        // A to_date at midnight covers that whole day, as production's does.
+        const to = (q.get('to_date') ?? '').replace('T00:00:00', 'T23:59:59');
         const days =
           (Date.parse(`${to}Z`) - Date.parse(`${from}Z`)) / 86_400_000;
         if (!plates.length && days > TRIPS_ACCOUNT_DAYS)
@@ -726,6 +768,10 @@ export async function startFake(options: FakeOptions = {}) {
               : ends(t) >= from && ends(t) <= to,
           ),
           ...TRIPS.filter((t) => ends(t) >= from && ends(t) <= to),
+          ...(options.midnight
+            ? midnightTrips(options.midnight, to)
+            : []
+          ).filter((t) => ends(t) >= from && ends(t).slice(0, 19) <= to),
           // A trip under way is listed while it overlaps the window.
           ...(options.liveTrip ? liveTrips() : []).filter((t) =>
             t.trip_status === 'trip_start'

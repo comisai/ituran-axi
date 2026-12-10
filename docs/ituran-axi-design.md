@@ -304,7 +304,7 @@ ituran-axi help [<command>]
 **Time windows.** All times are local to the account's zone, read from `users/me` and shown as `zone:` in the home view.
 - `--since` takes `90m`, `24h` or `7d`.
 - `--from` and `--to` take `YYYY-MM-DD` or `YYYY-MM-DDTHH:mm`.
-- `--date` covers one local day.
+- `--date` covers one local day, the same window as `--from <day> --to <day>`.
 
 The AXI turns a window into the form each route wants: naive timestamps, date-only bounds, the 1-day limit on diagnostics history, and the under-3-day split for operational reports. It clamps "now" to two minutes ago. It says where the upstream meaning differs, such as "trips are matched by their end time".
 
